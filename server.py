@@ -1,6 +1,9 @@
+"""Ay Storage Server — Multi-bot, multi-group Telegram file storage server."""
+
 import asyncio
 import base64
 import collections
+import contextvars
 import hashlib
 import hmac
 import html
@@ -24,7 +27,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from telethon import TelegramClient, errors, events, functions, types
 from telethon.sessions import StringSession
 
-VERSION = "5.0.0"
+
+VERSION = "4.1.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.getenv("DATA_DIR") or os.path.join(BASE_DIR, "data")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
@@ -43,9 +47,9 @@ STARTED = time.time()
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 B62_MAP = {c: i for i, c in enumerate(B62)}
 CODE_RE = re.compile(r"^([A-Za-z0-9]{6,16})(?:\.([A-Za-z0-9._-]+))?$")
-UNIQUE_LINK_RE = re.compile(r"/f/([A-Za-z0-9]{6,16})/[^\s?]+")
-LINK_CODE_RE = re.compile(r"/f/([A-Za-z0-9]{6,16})(?:/[^\s?]+|\.[A-Za-z0-9._-]+)?(?=[?\s]|$)")
+LINK_CODE_RE = re.compile(r"/f/([A-Za-z0-9]{6,16})(?:\.[A-Za-z0-9._-]+)?(?=[?\s]|$)")
 BACKUP_RE = re.compile(r"AYB[12]\.[\w-]+\.[\w=-]+")
+
 
 LOGS = collections.deque(maxlen=250)
 
@@ -64,11 +68,6 @@ _rh.setFormatter(logging.Formatter("%(message)s"))
 logging.getLogger().addHandler(_rh)
 logging.getLogger("telethon").setLevel(logging.WARNING)
 log = logging.getLogger("aystorage")
-
-APP_EXTS = {
-    ".apk", ".xapk", ".apks", ".aab", ".exe", ".msi",
-    ".dmg", ".pkg", ".ipa", ".deb", ".rpm", ".appimage",
-}
 
 EXT_MIME = {
     ".jpg": "image/jpeg",
@@ -100,12 +99,6 @@ EXT_MIME = {
     ".apk": "application/vnd.android.package-archive",
     ".xapk": "application/octet-stream",
     ".apks": "application/octet-stream",
-    ".aab": "application/octet-stream",
-    ".exe": "application/x-msdownload",
-    ".msi": "application/x-msi",
-    ".dmg": "application/x-apple-diskimage",
-    ".ipa": "application/octet-stream",
-    ".deb": "application/vnd.debian.binary-package",
     ".7z": "application/x-7z-compressed",
     ".rar": "application/vnd.rar",
     ".zip": "application/zip",
@@ -113,6 +106,7 @@ EXT_MIME = {
 }
 for _ext, _mt in EXT_MIME.items():
     mimetypes.add_type(_mt, _ext)
+
 
 CORE_ENV = {
     "api_id": "API_ID",
@@ -160,7 +154,7 @@ class State:
 
 
 ST = State()
-ST.core = {"bots": [], "groups": [], "public_urls": []}
+ST.core = {"bots": [], "groups": []}
 ST.cfg = dict(DEFAULTS)
 ST.bots = []
 ST.group_titles = {}
@@ -182,6 +176,7 @@ ST.sync_msg = ""
 ST.bot_rr = 0
 ST.counters = {"uploads": 0, "upload_bytes": 0, "downloads": 0, "download_bytes": 0}
 PAGES = {}
+
 
 
 def human(n):
@@ -248,16 +243,6 @@ def parse_list(val):
     return out
 
 
-def parse_urls(val):
-    out, seen = [], set()
-    for u in parse_list(val):
-        u = u.strip().rstrip("/")
-        if re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", u) and u not in seen:
-            seen.add(u)
-            out.append(u)
-    return out
-
-
 def norm_gid(gid):
     gid = str(gid or "").strip()
     if not gid or not re.fullmatch(r"-?\d+", gid):
@@ -271,8 +256,44 @@ def chunk_bytes_limit():
     return int(ST.cfg.get("chunk_size_mb", 50)) * 1024 * 1024
 
 
+KEY_LIMIT = contextvars.ContextVar("key_limit", default=0)
+RESERVED = {}
+
+
 def max_bytes():
-    return int(ST.cfg.get("max_size_mb", 10240)) * 1024 * 1024
+    limit = int(ST.cfg.get("max_size_mb", 10240))
+    return min(limit, KEY_LIMIT.get() or limit) * 1024 * 1024
+
+
+def find_key(k):
+    for item in ST.cfg.get("api_keys") or []:
+        if k and item.get("key") and hmac.compare_digest(str(k).encode(), item["key"].encode()):
+            if not item.get("expires") or item["expires"] > time.time():
+                return item
+    return None
+
+
+async def unique_name(name):
+    root, ext = os.path.splitext(name)
+    candidate, i = name, 2
+    while True:
+        low = candidate.lower()
+        if time.time() - RESERVED.get(low, 0) > 600:
+            RESERVED[low] = time.time()
+            if not await resolve_by_name(candidate):
+                return candidate
+        candidate, i = f"{root}~{i}{ext}", i + 1
+
+
+def pick_bot():
+    groups = ST.core.get("groups") or []
+    bots = active_bots()
+    best = max((sum(g in b["entities"] for g in groups) for b in bots), default=0)
+    for _ in bots:
+        bot = next_bot()
+        if bot and sum(g in bot["entities"] for g in groups) == best:
+            return bot
+    return primary_bot()
 
 
 def req_scheme(request):
@@ -293,9 +314,9 @@ def req_host(request):
 
 
 def base_url(request=None):
-    urls = ST.core.get("public_urls") or []
-    if urls:
-        return urls[0].rstrip("/")
+    u = (cget("public_url") or "").split("\n")[0]
+    if u:
+        return u.rstrip("/")
     if request is not None:
         bu = f"{req_scheme(request)}://{req_host(request)}".rstrip("/")
         if ST.cfg.get("last_base_url") != bu:
@@ -304,42 +325,15 @@ def base_url(request=None):
     return (cget("_auto_url") or ST.cfg.get("last_base_url") or "").rstrip("/")
 
 
+
+
 def _sync_core_env_strings():
     ST.core["bots_env"] = ",".join(ST.core.get("bots") or [])
     ST.core["groups_env"] = ",".join(ST.core.get("groups") or [])
-    urls = ST.core.get("public_urls") or []
-    ST.core["public_url"] = ",".join(urls)
-
-
-def _normalize_key_item(item, idx=0):
-    if not isinstance(item, dict) or not item.get("key"):
-        return None
-    return {
-        "id": str(item.get("id") or secrets.token_hex(4)),
-        "name": str(item.get("name") or f"Key #{idx + 1}")[:40],
-        "key": str(item["key"]),
-        "created": int(item.get("created") or time.time()),
-        "expire_days": max(0, int(item.get("expire_days") or 0)),
-        "expires_at": max(0, int(item.get("expires_at") or 0)),
-        "max_file_mb": max(0, int(item.get("max_file_mb") or 0)),
-        "quota_mb": max(0, int(item.get("quota_mb") or 0)),
-        "used_bytes": max(0, int(item.get("used_bytes") or 0)),
-        "uploads": max(0, int(item.get("uploads") or 0)),
-        "enabled": bool(item.get("enabled", True)),
-    }
-
-
-def _normalize_all_keys(raw_keys):
-    out = []
-    for i, item in enumerate(raw_keys or []):
-        nk = _normalize_key_item(item, i)
-        if nk:
-            out.append(nk)
-    return out
 
 
 def core_load():
-    core = {"bots": [], "groups": [], "public_urls": []}
+    core = {"bots": [], "groups": []}
     for k, env in CORE_ENV.items():
         v = os.getenv(env, "").strip()
         if v:
@@ -347,22 +341,17 @@ def core_load():
 
     core["bots"] = parse_list(core.get("bots_env") or os.getenv("BOT_TOKEN", ""))
     core["groups"] = [g for g in (norm_gid(x) for x in parse_list(core.get("groups_env") or os.getenv("GROUP_ID", ""))) if g]
-    core["public_urls"] = parse_urls(core.get("public_url", ""))
 
-    if os.getenv("RENDER_EXTERNAL_URL"):
+    if not core.get("public_url") and os.getenv("RENDER_EXTERNAL_URL"):
         core["_auto_url"] = os.getenv("RENDER_EXTERNAL_URL").rstrip("/")
 
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
             saved = json.load(f)
         sc = saved.get("core") or {}
-        for k in ("api_id", "api_hash", "pw", "render_key", "render_service", "sess_key"):
+        for k in ("api_id", "api_hash", "pw", "public_url", "render_key", "render_service", "sess_key"):
             if sc.get(k):
                 core[k] = str(sc[k])
-        if sc.get("public_urls"):
-            core["public_urls"] = parse_urls(sc["public_urls"])
-        elif sc.get("public_url"):
-            core["public_urls"] = parse_urls(sc["public_url"])
         if sc.get("bots"):
             core["bots"] = parse_list(sc["bots"])
         elif sc.get("token"):
@@ -378,7 +367,6 @@ def core_load():
         ST.cfg = {**DEFAULTS, **{k: v for k, v in saved_cfg.items() if k in DEFAULTS}}
         if saved_cfg.get("api_key") and not ST.cfg.get("api_keys"):
             ST.cfg["api_keys"] = [{"id": "default", "name": "Default Key", "key": saved_cfg["api_key"], "created": int(time.time())}]
-        ST.cfg["api_keys"] = _normalize_all_keys(ST.cfg.get("api_keys"))
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -395,10 +383,7 @@ def state_write():
         os.makedirs(DATA_DIR, exist_ok=True)
         _sync_core_env_strings()
         tmp = STATE_FILE + ".tmp"
-        clean_core = {
-            k: v for k, v in ST.core.items()
-            if not k.startswith("_") and k not in ("bots_env", "groups_env")
-        }
+        clean_core = {k: v for k, v in ST.core.items() if not k.startswith("_") and k not in ("bots_env", "groups_env")}
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"core": clean_core, "cfg": ST.cfg}, f, ensure_ascii=False)
@@ -420,7 +405,7 @@ async def render_sync(force=False):
     _sync_core_env_strings()
     pairs = {env: cget(k) for k, env in CORE_ENV.items() if cget(k) and (force or os.getenv(env, "") != cget(k))}
     if not pairs:
-        ST.sync_msg = "সব মান Render-এ সেভ আছে"
+        ST.sync_msg = "সব মান Render-এ আগে থেকেই সেভ আছে"
         return True
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
@@ -435,7 +420,7 @@ async def render_sync(force=False):
                         ST.sync_msg = f"Render API ত্রুটি ({r.status}) {txt}"
                         return False
                     os.environ[env] = v
-        ST.sync_msg = f"Render-এ সেভ হয়েছে ({len(pairs)}টি)"
+        ST.sync_msg = f"Render-এ সেভ হয়েছে ({len(pairs)}টি মান)"
         return True
     except Exception as e:
         ST.sync_msg = f"Render সংযোগ ব্যর্থ: {e}"
@@ -456,6 +441,8 @@ def persistence():
         "sync_msg": ST.sync_msg,
         "on_render": bool(os.getenv("RENDER")),
     }
+
+
 
 
 def _fernet(seed):
@@ -483,12 +470,12 @@ def ensure_secrets():
         ST.cfg["api_keys"] = []
         changed = True
     if not ST.cfg["api_keys"]:
-        ST.cfg["api_keys"].append(_normalize_key_item({
+        ST.cfg["api_keys"].append({
             "id": secrets.token_hex(4),
             "name": "প্রাথমিক Key",
             "key": "ays_" + secrets.token_urlsafe(22),
             "created": int(time.time()),
-        }))
+        })
         changed = True
     return changed
 
@@ -542,31 +529,13 @@ def decode_code(code):
     return mid if hmac.compare_digest(f"{tag18:05x}", f"{expected:05x}") else None
 
 
-def make_links(request, code, name, unique=False):
+def make_links(request, code, name):
+    bu = base_url(request)
     encoded = quote(name or "file", safe=".-_()~")
-    path = f"/f/{code}/{encoded}" if unique else f"/f/{encoded}"
-    local_view = path
-    local_dl = f"{path}?dl=1"
-    urls = ST.core.get("public_urls") or []
-    if urls:
-        all_links = [
-            {
-                "domain": urlparse(u).netloc,
-                "link": f"{u.rstrip('/')}{path}",
-                "download_link": f"{u.rstrip('/')}{path}?dl=1",
-            }
-            for u in urls
-        ]
-    else:
-        bu = base_url(request)
-        all_links = [
-            {
-                "domain": urlparse(bu).netloc if bu else "",
-                "link": f"{bu}{path}",
-                "download_link": f"{bu}{path}?dl=1",
-            }
-        ]
-    return all_links[0]["link"], all_links[0]["download_link"], local_view, local_dl, all_links
+    view = f"{bu}/f/{encoded}"
+    return view, f"{view}?dl=1"
+
+
 
 
 def pw_hash(pw, salt=None, iters=150000):
@@ -618,68 +587,14 @@ def req_key(request):
     return k or request.query.get("key", "")
 
 
-def find_key(k):
-    if not k:
-        return None
-    ks = str(k)
-    for item in ST.cfg.get("api_keys") or []:
-        if item.get("key") and hmac.compare_digest(ks, item["key"]):
-            return item
-    return None
+def key_valid(k):
+    return find_key(k) is not None
 
 
-def validate_key_obj(item):
-    if not item:
-        return "অনুমতি নেই (সঠিক API Key দিন)", 401
-    if not item.get("enabled", True):
-        return "এই API Key নিষ্ক্রিয় আছে", 403
-    exp = int(item.get("expires_at") or 0)
-    if exp > 0 and time.time() > exp:
-        return "এই API Key-এর মেয়াদ শেষ", 403
-    return "", 200
-
-
-def check_key_limits(item, size):
-    if not item:
-        return "", 200
-    mf = int(item.get("max_file_mb") or 0)
-    if mf > 0 and size > mf * 1048576:
-        return f"এই Key-এ ফাইল সর্বোচ্চ {mf} MB হতে হবে", 413
-    qm = int(item.get("quota_mb") or 0)
-    if qm > 0:
-        used = int(item.get("used_bytes") or 0)
-        if used + size > qm * 1048576:
-            rem = max(0, qm * 1048576 - used)
-            return f"এই Key-এর কোটা শেষ (বাকি {human(rem)})", 413
-    return "", 200
-
-
-async def record_key_usage(key_id, size):
-    if not key_id:
-        return
-    for item in ST.cfg.get("api_keys") or []:
-        if item.get("id") == key_id:
-            item["used_bytes"] = int(item.get("used_bytes") or 0) + int(size)
-            item["uploads"] = int(item.get("uploads") or 0) + 1
-            state_write()
-            try:
-                await save_config()
-            except Exception:
-                pass
-            break
-
-
-def auth_api_or_session(request):
-    k = req_key(request)
-    if k:
-        item = find_key(k)
-        err, status = validate_key_obj(item)
-        if err:
-            return None, None, err, status
-        return "key", item, "", 200
-    if authed(request):
-        return "session", None, "", 200
-    return None, None, "অনুমতি নেই", 401
+def api_ok(request):
+    if key_valid(req_key(request)):
+        return "key"
+    return "session" if authed(request) else None
 
 
 def set_cookie(resp, request):
@@ -688,6 +603,8 @@ def set_cookie(resp, request):
         max_age=int(ST.cfg.get("session_days", 7)) * 86400,
         httponly=True, samesite="Lax", secure=(req_scheme(request) == "https"), path="/",
     )
+
+
 
 
 async def resolve_group(c, gid):
@@ -769,16 +686,15 @@ def _decrypt_cfg_text(text):
 
 def _encrypt_cfg_text():
     payload = {
-        "v": 3,
+        "v": 2,
         "cfg": dict(ST.cfg),
         "bots": list(ST.core.get("bots") or []),
         "groups": list(ST.core.get("groups") or []),
-        "public_urls": list(ST.core.get("public_urls") or []),
         "pw": ST.core.get("pw", ""),
     }
     raw = json.dumps(payload, ensure_ascii=False).encode()
     enc_map = {token_tag(tok): _fernet("tok:" + tok).encrypt(raw).decode() for tok in ST.core.get("bots") or []}
-    return MARK + "\n" + json.dumps({"v": 3, "keys": enc_map})
+    return MARK + "\n" + json.dumps({"v": 2, "keys": enc_map})
 
 
 async def load_config(recover_topology=False):
@@ -809,12 +725,9 @@ async def load_config(recover_topology=False):
             ST.cfg = {**DEFAULTS, **{k: v for k, v in cfg_in.items() if k in DEFAULTS}}
             if cfg_in.get("api_key") and not ST.cfg.get("api_keys"):
                 ST.cfg["api_keys"] = [{"id": "default", "name": "Default Key", "key": cfg_in["api_key"], "created": int(time.time())}]
-            ST.cfg["api_keys"] = _normalize_all_keys(ST.cfg.get("api_keys"))
         if remote.get("pw") and not ST.core.get("pw"):
             ST.core["pw"] = remote["pw"]
             await core_save()
-        if remote.get("public_urls") and not ST.core.get("public_urls"):
-            ST.core["public_urls"] = parse_urls(remote["public_urls"])
         if recover_topology:
             for tok in remote.get("bots") or []:
                 if tok not in ST.core["bots"]:
@@ -839,14 +752,13 @@ async def save_config():
     text = _encrypt_cfg_text()
     ok_any = False
     for gid in ST.core.get("groups") or []:
-        bot = b0 if gid in b0["entities"] else next((b for b in active_bots() if gid in b["entities"]), None)
-        if not bot:
+        ent = b0["entities"].get(gid)
+        if not ent:
             continue
-        ent = bot["entities"][gid]
         mid = ST.cfg_mids.get(gid)
         if mid:
             try:
-                await bot["client"].edit_message(ent, mid, text)
+                await b0["client"].edit_message(ent, mid, text)
                 ok_any = True
                 continue
             except errors.MessageNotModifiedError:
@@ -855,9 +767,9 @@ async def save_config():
             except Exception:
                 pass
         try:
-            m = await bot["client"].send_message(ent, text)
+            m = await b0["client"].send_message(ent, text)
             try:
-                await bot["client"].pin_message(ent, m.id, notify=False)
+                await b0["client"].pin_message(ent, m.id, notify=False)
             except Exception:
                 pass
             ST.cfg_mids[gid] = m.id
@@ -933,19 +845,19 @@ async def connect(recover_topology=False):
         groups = ST.core.get("groups") or []
 
         if not (api_id and api_hash):
-            ST.error = "API ID / API Hash সেট নেই"
+            ST.error = "API ID / API Hash সেট করা নেই"
             return
         if not bots:
-            ST.error = "বট টোকেন সেট নেই"
+            ST.error = "কোনো বট টোকেন সেট করা নেই"
             return
         if not groups:
-            ST.error = "গ্রুপ আইডি সেট নেই"
+            ST.error = "কোনো গ্রুপ আইডি সেট করা নেই"
             return
 
         ST.bots = list(await asyncio.gather(*[_start_one_bot(i, tok, api_id, api_hash, groups) for i, tok in enumerate(bots)]))
         if not active_bots():
             errs = [s["error"] for s in ST.bots if s.get("error")]
-            ST.error = errs[0] if errs else "বট গ্রুপে কানেক্ট করতে পারেনি"
+            ST.error = errs[0] if errs else "কোনো বট গ্রুপে কানেক্ট করতে পারেনি"
             return
 
         _attach_bot_commands(primary_bot())
@@ -975,20 +887,16 @@ async def boot():
 
 
 async def keepalive():
+    url = os.getenv("RENDER_EXTERNAL_URL")
+    if not url:
+        return
     while True:
         await asyncio.sleep(600)
         if not ST.cfg.get("keepalive", True):
             continue
-        urls = ST.core.get("public_urls") or []
-        target = (
-            os.getenv("RENDER_EXTERNAL_URL")
-            or (urls[0] if urls else "")
-            or ST.cfg.get("last_base_url")
-            or f"http://127.0.0.1:{PORT}"
-        ).rstrip("/")
         try:
             async with aiohttp.ClientSession() as s:
-                await s.get(target + "/healthz", timeout=aiohttp.ClientTimeout(total=15))
+                await s.get(url + "/healthz", timeout=aiohttp.ClientTimeout(total=15))
         except Exception:
             pass
 
@@ -1046,11 +954,13 @@ async def diagnose():
             add(f"বট {uname}", False, f"গ্রুপে অ্যাক্সেস নেই: {', '.join(missing)}")
             continue
         warns = [w for w in await asyncio.gather(*[_check_bot_group_perms(b, g) for g in ST.core.get("groups", [])]) if w]
-        add(f"বট {uname}", not warns, "সব গ্রুপে অনুমতি ঠিক আছে" if not warns else "সমস্যা: " + ", ".join(warns))
+        add(f"বট {uname}", not warns, "সব গ্রুপে প্রয়োজনীয় অনুমতি আছে" if not warns else "সমস্যা: " + ", ".join(warns))
 
     add("পিন করা সেটিংস", bool(ST.cfg_mids),
-        f"{len(ST.cfg_mids)}টি গ্রুপে পিন আছে" if ST.cfg_mids else "নেই")
+        f"{len(ST.cfg_mids)}টি গ্রুপে পিন করা আছে" if ST.cfg_mids else "নেই")
     return out
+
+
 
 
 def build_caption(name, size, view_link, dl_link):
@@ -1107,12 +1017,8 @@ def is_ignored_msg(m):
 def _index_record(rec, gid):
     if not rec:
         return
-    if not rec.get("unique_link"):
-        ST.name_idx[rec["name"]] = (gid, rec["id"])
-        ST.name_idx[rec["name"].lower()] = (gid, rec["id"])
-    else:
-        ST.name_idx.setdefault(rec["name"], (gid, rec["id"]))
-        ST.name_idx.setdefault(rec["name"].lower(), (gid, rec["id"]))
+    ST.name_idx[rec["name"]] = (gid, rec["id"])
+    ST.name_idx[rec["name"].lower()] = (gid, rec["id"])
     ST.fallback_idx[rec["code"]] = (gid, rec["id"])
     ST.replicas.setdefault(rec["id"], {})[gid] = rec["id"]
 
@@ -1121,18 +1027,16 @@ async def msg_to_record(m, gid, bot_client=None):
     if is_ignored_msg(m):
         return None
     txt = m.message or ""
-    um = UNIQUE_LINK_RE.search(txt)
-    lm = LINK_CODE_RE.search(txt)
-
     if MANIFEST_MARK in txt:
         mf = await parse_manifest_msg(m, bot_client)
         if not mf:
             return None
-        code = um.group(1) if um else (lm.group(1) if lm else encode_code(m.id))
+        lm = LINK_CODE_RE.search(txt)
+        code = lm.group(1) if lm else encode_code(m.id)
         rec = {
             "id": m.id, "code": code, "name": mf["name"], "size": mf["size"], "mime": mf["mime"],
             "chunked": True, "parts": mf["parts"], "gmap": {gid: m.id},
-            "is_photo": False, "unique_link": bool(um), "date": m.date.isoformat() if m.date else "",
+            "is_photo": False, "date": m.date.isoformat() if m.date else "",
         }
         _index_record(rec, gid)
         return rec
@@ -1145,25 +1049,20 @@ async def msg_to_record(m, gid, bot_client=None):
         name = safe_name(raw_name, mime)
         if mime == "application/octet-stream":
             mime = guess_mime(name, mime)
-        code = um.group(1) if um else (lm.group(1) if lm else encode_code(m.id))
+        lm = LINK_CODE_RE.search(txt)
+        code = lm.group(1) if lm else encode_code(m.id)
         rec = {
             "id": m.id, "code": code, "name": name, "size": f.size or 0, "mime": mime,
             "chunked": False, "parts": [{"s": f.size or 0, "g": {gid: m.id}}], "gmap": {gid: m.id},
-            "is_photo": is_photo, "unique_link": bool(um), "date": m.date.isoformat() if m.date else "",
+            "is_photo": is_photo, "date": m.date.isoformat() if m.date else "",
         }
         _index_record(rec, gid)
         return rec
     return None
 
 
-def kind_of(mime, name=""):
-    ext = os.path.splitext(name or "")[1].lower()
-    if ext in APP_EXTS or mime in (
-        "application/vnd.android.package-archive",
-        "application/x-msdownload",
-        "application/x-apple-diskimage",
-        "application/vnd.debian.binary-package",
-    ):
+def kind_of(mime):
+    if mime == "application/vnd.android.package-archive" or "msdownload" in mime:
         return "app"
     for k in ("image", "video", "audio"):
         if mime.startswith(k + "/"):
@@ -1187,7 +1086,7 @@ async def find_top(client, ent, gid):
     return top
 
 
-async def scan_group_messages(gid, limit=30, before=0, scan_cap=500, search="", kind=""):
+async def scan_group_messages(gid, limit=30, before=0, scan_cap=500):
     b0 = primary_bot()
     if not b0 or gid not in b0["entities"]:
         return [], 0
@@ -1195,17 +1094,10 @@ async def scan_group_messages(gid, limit=30, before=0, scan_cap=500, search="", 
     out = []
     try:
         scanned = 0
-        kw = {"offset_id": before or 0}
-        if search:
-            kw["search"] = search
-        async for m in b0["client"].iter_messages(ent, **kw):
+        async for m in b0["client"].iter_messages(ent, offset_id=before or 0):
             scanned += 1
             rec = await msg_to_record(m, gid, b0["client"])
             if rec:
-                if search and search.lower() not in rec["name"].lower():
-                    continue
-                if kind and kind_of(rec["mime"], rec["name"]) != kind:
-                    continue
                 out.append(rec)
             if len(out) >= limit or scanned >= scan_cap:
                 return out, m.id
@@ -1213,16 +1105,13 @@ async def scan_group_messages(gid, limit=30, before=0, scan_cap=500, search="", 
     except Exception:
         pass
 
-    if search:
-        return [], 0
-
     out, scanned = [], 0
     cur = (before - 1) if before else await find_top(b0["client"], ent, gid)
     while cur > 0 and len(out) < limit and scanned < scan_cap:
         ids = list(range(cur, max(cur - 100, 0), -1))
         for m in await b0["client"].get_messages(ent, ids=ids):
             rec = await msg_to_record(m, gid, b0["client"])
-            if rec and (not kind or kind_of(rec["mime"], rec["name"]) == kind):
+            if rec:
                 out.append(rec)
         cur -= 100
         scanned += 100
@@ -1284,17 +1173,16 @@ async def resolve_by_code(code):
     return rec
 
 
-async def resolve_by_name(filename, use_cache=True):
+async def resolve_by_name(filename):
     now = time.time()
     filename = filename.strip()
     if not filename:
         return None
 
-    if use_cache:
-        for key in ("n:" + filename, "n:" + filename.lower()):
-            cached = ST.meta_cache.get(key)
-            if cached and now - cached[0] < 30:
-                return cached[1]
+    for key in ("n:" + filename, "n:" + filename.lower()):
+        cached = ST.meta_cache.get(key)
+        if cached and now - cached[0] < 30:
+            return cached[1]
 
     hit = ST.name_idx.get(filename) or ST.name_idx.get(filename.lower())
     if hit:
@@ -1302,8 +1190,6 @@ async def resolve_by_name(filename, use_cache=True):
         if rec and rec["name"].lower() == filename.lower():
             ST.meta_cache["n:" + filename] = (now, rec)
             return rec
-        ST.name_idx.pop(filename, None)
-        ST.name_idx.pop(filename.lower(), None)
 
     b0 = primary_bot()
     pg = primary_group()
@@ -1314,7 +1200,7 @@ async def resolve_by_name(filename, use_cache=True):
     hit = ST.name_idx.get(filename) or ST.name_idx.get(filename.lower())
     if hit:
         rec = await _fetch_by_gid_mid(hit[0], hit[1])
-        if rec and rec["name"].lower() == filename.lower():
+        if rec:
             ST.meta_cache["n:" + filename] = (now, rec)
             return rec
 
@@ -1326,15 +1212,11 @@ async def resolve_by_name(filename, use_cache=True):
             if not q:
                 continue
             try:
-                matches = []
                 async for m in b0["client"].iter_messages(b0["entities"][gid], search=q, limit=25):
                     rec = await msg_to_record(m, gid, b0["client"])
                     if rec and rec["name"].lower() == filename.lower():
-                        matches.append(rec)
-                if matches:
-                    chosen = next((r for r in reversed(matches) if not r.get("unique_link")), matches[-1])
-                    ST.meta_cache["n:" + filename] = (now, chosen)
-                    return chosen
+                        ST.meta_cache["n:" + filename] = (now, rec)
+                        return rec
             except Exception:
                 pass
 
@@ -1348,13 +1230,8 @@ async def resolve_by_name(filename, use_cache=True):
     return None
 
 
-async def is_duplicate_name(name):
-    existing = await resolve_by_name(name, use_cache=False)
-    return existing is not None
-
-
 async def resolve_target(target, msg_id=None):
-    target = unquote((target or "").strip("/"))
+    target = (target or "").strip("/")
     if msg_id and str(msg_id).isdigit():
         pg = primary_group()
         if pg:
@@ -1379,6 +1256,8 @@ async def resolve_target(target, msg_id=None):
     return await resolve_by_name(target)
 
 
+
+
 class BodyReader:
     def __init__(self, content, size, name):
         self.content, self.left, self.name = content, size, name
@@ -1395,17 +1274,12 @@ class BodyReader:
         return data
 
 
-def next_bot(gid=None):
+def next_bot():
     ab = active_bots()
     if not ab:
         return None
-    groups = ST.core.get("groups") or []
-    full = [b for b in ab if all(g in b["entities"] for g in groups)]
-    pool = full if full else ([b for b in ab if gid in b["entities"]] if gid else ab)
-    if not pool:
-        pool = ab
-    ST.bot_rr = (ST.bot_rr + 1) % len(pool)
-    return pool[ST.bot_rr]
+    ST.bot_rr = (ST.bot_rr + 1) % len(ab)
+    return ab[ST.bot_rr]
 
 
 def _input_media_from_msg(msg):
@@ -1424,36 +1298,22 @@ async def _replicate_to_other_groups(bot, src_gid, src_msg, caption):
     gmap = {src_gid: src_msg.id}
     im = _input_media_from_msg(src_msg)
     for gid in ST.core.get("groups") or []:
-        if gid == src_gid:
+        if gid == src_gid or gid not in bot["entities"]:
             continue
-        if gid in bot["entities"]:
-            try:
-                if im:
-                    r = await bot["client"](functions.messages.SendMediaRequest(
-                        peer=bot["entities"][gid], media=im, message=caption,
-                        random_id=random.randrange(-2 ** 63, 2 ** 63)))
-                    for u in getattr(r, "updates", []):
-                        if isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage)) and getattr(u.message, "media", None):
-                            gmap[gid] = u.message.id
-                            break
-                else:
-                    sent = await bot["client"].send_file(bot["entities"][gid], src_msg.media, caption=caption)
-                    gmap[gid] = sent.id
-                continue
-            except Exception as e:
-                log.warning("replication to %s failed: %s", gid, e)
-
-        alt_bot = next((b for b in active_bots() if gid in b["entities"] and b is not bot), None)
-        if alt_bot:
-            try:
-                buf = io.BytesIO()
-                await bot["client"].download_media(src_msg, file=buf)
-                buf.seek(0)
-                buf.name = getattr(getattr(src_msg, "file", None), "name", None) or "file"
-                sent = await alt_bot["client"].send_file(alt_bot["entities"][gid], buf, caption=caption, force_document=True)
+        try:
+            if im:
+                r = await bot["client"](functions.messages.SendMediaRequest(
+                    peer=bot["entities"][gid], media=im, message=caption,
+                    random_id=random.randrange(-2 ** 63, 2 ** 63)))
+                for u in getattr(r, "updates", []):
+                    if isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage)) and getattr(u.message, "media", None):
+                        gmap[gid] = u.message.id
+                        break
+            else:
+                sent = await bot["client"].send_file(bot["entities"][gid], src_msg.media, caption=caption)
                 gmap[gid] = sent.id
-            except Exception as e:
-                log.warning("cross-bot replication to %s failed: %s", gid, e)
+        except Exception as e:
+            log.warning("replication to %s failed: %s", gid, e)
     return gmap
 
 
@@ -1471,16 +1331,15 @@ async def _send_uploaded_doc(bot, gid, handle, name, mime, caption):
 
 
 async def _upload_single_to_groups(request, src, size, name, mime):
+    bot = pick_bot()
     pg = primary_group()
-    bot = next_bot(pg)
     if not bot or pg not in bot["entities"]:
         bot = primary_bot()
-    is_dup = await is_duplicate_name(name)
     async with ST.sem:
         handle = await bot["client"].upload_file(src, file_size=size, file_name=name, part_size_kb=512)
         msg = await _send_uploaded_doc(bot, pg, handle, name, mime, f"📁 {name} ({human(size)})")
     code = encode_code(msg.id)
-    view_link, dl_link, local_view, local_dl, all_links = make_links(request, code, name, unique=is_dup)
+    view_link, dl_link = make_links(request, code, name)
     caption = build_caption(name, size, view_link, dl_link) if ST.cfg.get("caption", True) else f"🔗 {view_link}\n📥 {dl_link}"
     try:
         await bot["client"].edit_message(bot["entities"][pg], msg.id, caption, link_preview=False)
@@ -1488,12 +1347,8 @@ async def _upload_single_to_groups(request, src, size, name, mime):
         pass
     gmap = await _replicate_to_other_groups(bot, pg, msg, caption)
     ST.top[pg] = max(ST.top.get(pg, 0), msg.id)
-    if not is_dup:
-        ST.name_idx[name] = (pg, msg.id)
-        ST.name_idx[name.lower()] = (pg, msg.id)
-    else:
-        ST.name_idx.setdefault(name, (pg, msg.id))
-        ST.name_idx.setdefault(name.lower(), (pg, msg.id))
+    ST.name_idx[name] = (pg, msg.id)
+    ST.name_idx[name.lower()] = (pg, msg.id)
     ST.fallback_idx[code] = (pg, msg.id)
     ST.replicas[msg.id] = gmap
     ST.meta_cache.pop("n:" + name, None)
@@ -1503,16 +1358,13 @@ async def _upload_single_to_groups(request, src, size, name, mime):
     ST.counters["upload_bytes"] += size
     return {
         "ok": True, "id": msg.id, "code": code, "name": name, "size": size, "mime": mime,
-        "chunks": 1, "groups": len(gmap), "unique_link": is_dup,
-        "link": view_link, "download_link": dl_link,
-        "local_link": local_view, "local_download_link": local_dl,
-        "links": all_links, "status": 200,
+        "chunks": 1, "groups": len(gmap), "link": view_link, "download_link": dl_link, "status": 200,
     }
 
 
 async def _upload_part_to_groups(src, size, orig_name, part_idx, total_parts_hint=0):
+    bot = pick_bot()
     pg = primary_group()
-    bot = next_bot(pg)
     if not bot or pg not in bot["entities"]:
         bot = primary_bot()
     part_name = f"{orig_name}.part{part_idx + 1:03d}"
@@ -1529,11 +1381,10 @@ async def _upload_part_to_groups(src, size, orig_name, part_idx, total_parts_hin
 async def _finalize_manifest(request, name, size, mime, parts):
     bot = primary_bot()
     pg = primary_group()
-    is_dup = await is_duplicate_name(name)
     payload = build_manifest_payload(name, size, mime, parts)
     m = await bot["client"].send_message(bot["entities"][pg], f"📁 {name} ({human(size)})\n{MANIFEST_MARK}")
     code = encode_code(m.id)
-    view_link, dl_link, local_view, local_dl, all_links = make_links(request, code, name, unique=is_dup)
+    view_link, dl_link = make_links(request, code, name)
     header = build_caption(name, size, view_link, dl_link)
     full_txt = f"{header}\n{MANIFEST_MARK}:{payload}"
 
@@ -1552,36 +1403,27 @@ async def _finalize_manifest(request, name, size, mime, parts):
         bio.name = f"{name}.aym"
         m = await bot["client"].send_file(bot["entities"][pg], bio, force_document=True, caption=f"{header}\n{MANIFEST_MARK}")
         code = encode_code(m.id)
-        view_link, dl_link, local_view, local_dl, all_links = make_links(request, code, name, unique=is_dup)
+        view_link, dl_link = make_links(request, code, name)
         header = build_caption(name, size, view_link, dl_link)
         await bot["client"].edit_message(bot["entities"][pg], m.id, f"{header}\n{MANIFEST_MARK}", link_preview=False)
         attached_doc = True
 
     rep_map = {pg: m.id}
     for gid in ST.core.get("groups") or []:
-        if gid == pg:
-            continue
-        rbot = bot if gid in bot["entities"] else next((b for b in active_bots() if gid in b["entities"]), None)
-        if not rbot:
+        if gid == pg or gid not in bot["entities"]:
             continue
         try:
             if attached_doc:
-                bio_r = io.BytesIO(payload.encode("utf-8"))
-                bio_r.name = f"{name}.aym"
-                rm = await rbot["client"].send_file(rbot["entities"][gid], bio_r, caption=f"{header}\n{MANIFEST_MARK}", force_document=True)
+                rm = await bot["client"].send_file(bot["entities"][gid], m.media, caption=f"{header}\n{MANIFEST_MARK}", force_document=True)
             else:
-                rm = await rbot["client"].send_message(rbot["entities"][gid], full_txt, link_preview=False)
+                rm = await bot["client"].send_message(bot["entities"][gid], full_txt, link_preview=False)
             rep_map[gid] = rm.id
         except Exception as e:
             log.warning("manifest replicate failed: %s", e)
 
     ST.top[pg] = max(ST.top.get(pg, 0), m.id)
-    if not is_dup:
-        ST.name_idx[name] = (pg, m.id)
-        ST.name_idx[name.lower()] = (pg, m.id)
-    else:
-        ST.name_idx.setdefault(name, (pg, m.id))
-        ST.name_idx.setdefault(name.lower(), (pg, m.id))
+    ST.name_idx[name] = (pg, m.id)
+    ST.name_idx[name.lower()] = (pg, m.id)
     ST.fallback_idx[code] = (pg, m.id)
     ST.replicas[m.id] = rep_map
     ST.meta_cache.pop("n:" + name, None)
@@ -1591,10 +1433,7 @@ async def _finalize_manifest(request, name, size, mime, parts):
     ST.counters["upload_bytes"] += size
     return {
         "ok": True, "id": m.id, "code": code, "name": name, "size": size, "mime": mime,
-        "chunks": len(parts), "groups": len(rep_map), "unique_link": is_dup,
-        "link": view_link, "download_link": dl_link,
-        "local_link": local_view, "local_download_link": local_dl,
-        "links": all_links, "status": 200,
+        "chunks": len(parts), "groups": len(rep_map), "link": view_link, "download_link": dl_link, "status": 200,
     }
 
 
@@ -1632,38 +1471,32 @@ def upload_reply(request, results):
     return jr(body, status)
 
 
-async def upload_raw(request, key_obj=None):
+async def upload_raw(request):
     size = request.content_length
     if not size:
         return jr({"ok": False, "error": "Content-Length লাগবে"}, 411)
     if size > max_bytes():
         return jr({"ok": False, "error": f"সর্বোচ্চ {ST.cfg['max_size_mb']} MB"}, 413)
-    kerr, kst = check_key_limits(key_obj, size)
-    if kerr:
-        return jr({"ok": False, "error": kerr}, kst)
     raw = request.headers.get("X-Filename") or request.query.get("name") or "file"
     name0 = unquote(raw)
     mime = _clean_mime(name0, request.headers.get("X-Mime") or request.content_type or "")
     name = safe_name(name0, mime)
+    name = await unique_name(name)
     if blocked(name):
         return upload_reply(request, [err_item(name, "এই ধরনের ফাইল নিষিদ্ধ", 415)])
 
     csize = chunk_bytes_limit()
     try:
         if size <= csize:
-            res = await _upload_single_to_groups(request, BodyReader(request.content, size, name), size, name, mime)
-        else:
-            total_parts = (size + csize - 1) // csize
-            parts, rem, idx = [], size, 0
-            while rem > 0:
-                ps = min(csize, rem)
-                parts.append(await _upload_part_to_groups(BodyReader(request.content, ps, f"{name}.p{idx}"), ps, name, idx, total_parts))
-                rem -= ps
-                idx += 1
-            res = await _finalize_manifest(request, name, size, mime, parts)
-        if res.get("ok") and key_obj:
-            await record_key_usage(key_obj["id"], size)
-        return upload_reply(request, [res])
+            return upload_reply(request, [await _upload_single_to_groups(request, BodyReader(request.content, size, name), size, name, mime)])
+        total_parts = (size + csize - 1) // csize
+        parts, rem, idx = [], size, 0
+        while rem > 0:
+            ps = min(csize, rem)
+            parts.append(await _upload_part_to_groups(BodyReader(request.content, ps, f"{name}.p{idx}"), ps, name, idx, total_parts))
+            rem -= ps
+            idx += 1
+        return upload_reply(request, [await _finalize_manifest(request, name, size, mime, parts)])
     except errors.FloodWaitError as e:
         return upload_reply(request, [err_item(name, f"টেলিগ্রাম লিমিট: {e.seconds} সেকেন্ড পর চেষ্টা করুন", 429)])
     except Exception as e:
@@ -1671,7 +1504,7 @@ async def upload_raw(request, key_obj=None):
         return upload_reply(request, [err_item(name, f"আপলোড ব্যর্থ: {e}", 502)])
 
 
-async def upload_multipart(request, who, key_obj=None):
+async def upload_multipart(request, who):
     results, authorised = [], bool(who)
     reader = await request.multipart()
     limit, csize = max_bytes(), chunk_bytes_limit()
@@ -1682,34 +1515,25 @@ async def upload_multipart(request, who, key_obj=None):
             break
         if part.filename is None:
             if part.name == "key":
-                kval = (await part.read(decode=True)).decode("utf-8", "ignore").strip()
-                kfound = find_key(kval)
-                kerr, kst = validate_key_obj(kfound)
-                if not kerr:
+                if key_valid((await part.read(decode=True)).decode("utf-8", "ignore").strip()):
                     authorised = True
-                    key_obj = kfound
-                elif not authorised:
-                    await part.release()
-                    return jr({"ok": False, "error": kerr}, kst)
             else:
                 await part.release()
             continue
         if not authorised:
             await part.release()
             return jr({"ok": False, "error": "অনুমতি নেই (সঠিক API Key দিন)"}, 401)
-        if key_obj and not ST.cfg.get("api_upload", True):
-            await part.release()
-            return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
 
         name0 = part.filename or unquote(request.headers.get("X-Filename") or "") or "file"
         mime = _clean_mime(name0, part.headers.get("Content-Type", ""))
         name = safe_name(name0, mime)
+        name = await unique_name(name)
         if blocked(name):
             await part.release()
             results.append(err_item(name, "এই ধরনের ফাইল নিষিদ্ধ", 415))
             continue
 
-        total_size, too_big, key_err_msg, key_err_st, chunks = 0, False, "", 413, []
+        total_size, too_big, chunks = 0, False, []
         cur_fd, cur_tmp = tempfile.mkstemp(prefix="ayup_")
         cur_f = os.fdopen(cur_fd, "wb")
         cur_len = 0
@@ -1728,10 +1552,6 @@ async def upload_multipart(request, who, key_obj=None):
                     if total_size > limit:
                         too_big = True
                         break
-                    kerr, kst = check_key_limits(key_obj, total_size)
-                    if kerr:
-                        key_err_msg, key_err_st = kerr, kst
-                        break
                     if cur_len == csize:
                         cur_f.close()
                         chunks.append(await _upload_part_to_groups(cur_tmp, cur_len, name, len(chunks)))
@@ -1739,28 +1559,22 @@ async def upload_multipart(request, who, key_obj=None):
                         cur_fd, cur_tmp = tempfile.mkstemp(prefix="ayup_")
                         cur_f = os.fdopen(cur_fd, "wb")
                         cur_len = 0
-                if too_big or key_err_msg:
+                if too_big:
                     break
 
             cur_f.close()
             if too_big:
                 results.append(err_item(name, f"সর্বোচ্চ {ST.cfg['max_size_mb']} MB", 413))
                 break
-            if key_err_msg:
-                results.append(err_item(name, key_err_msg, key_err_st))
-                break
             if total_size == 0:
                 results.append(err_item(name, "ফাইল খালি", 400))
                 continue
             if not chunks:
-                res = await _upload_single_to_groups(request, cur_tmp, cur_len, name, mime)
+                results.append(await _upload_single_to_groups(request, cur_tmp, cur_len, name, mime))
             else:
                 if cur_len > 0:
                     chunks.append(await _upload_part_to_groups(cur_tmp, cur_len, name, len(chunks)))
-                res = await _finalize_manifest(request, name, total_size, mime, chunks)
-            if res.get("ok") and key_obj:
-                await record_key_usage(key_obj["id"], total_size)
-            results.append(res)
+                results.append(await _finalize_manifest(request, name, total_size, mime, chunks))
         except errors.FloodWaitError as e:
             results.append(err_item(name, f"টেলিগ্রাম লিমিট: {e.seconds} সেকেন্ড পর চেষ্টা করুন", 429))
         except Exception as e:
@@ -1783,19 +1597,21 @@ async def upload_multipart(request, who, key_obj=None):
 
 
 async def h_upload(request):
-    who, key_obj, aerr, ast = auth_api_or_session(request)
+    who = api_ok(request)
     multipart = request.content_type.startswith("multipart/")
     if not who and not multipart:
-        return jr({"ok": False, "error": aerr}, ast)
-    if who == "key" and not ST.cfg.get("api_upload", True):
+        return jr({"ok": False, "error": "অনুমতি নেই (X-API-Key বা ?key= দিন)"}, 401)
+    if who in ("key", "open") and not ST.cfg.get("api_upload", True):
         return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
     if not ready():
         return jr({"ok": False, "error": ST.error or "সার্ভার প্রস্তুত নয়"}, 503)
     if multipart:
         if not who and not ST.cfg.get("api_upload", True):
             return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
-        return await upload_multipart(request, who, key_obj)
-    return await upload_raw(request, key_obj)
+        return await upload_multipart(request, who)
+    return await upload_raw(request)
+
+
 
 
 def _sign_receipt(upload_id, part_idx, part_dict):
@@ -1854,10 +1670,10 @@ def _del_upload_session(uid):
 
 
 async def h_upload_init(request):
-    who, key_obj, aerr, ast = auth_api_or_session(request)
+    who = api_ok(request)
     if not who:
-        return jr({"ok": False, "error": aerr}, ast)
-    if who == "key" and not ST.cfg.get("api_upload", True):
+        return jr({"ok": False, "error": "অনুমতি নেই"}, 401)
+    if who in ("key", "open") and not ST.cfg.get("api_upload", True):
         return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
     if not ready():
         return jr({"ok": False, "error": ST.error or "সার্ভার প্রস্তুত নয়"}, 503)
@@ -1869,11 +1685,9 @@ async def h_upload_init(request):
         return jr({"ok": False, "error": "ফাইল সাইজ সঠিক নয়"}, 400)
     if size > max_bytes():
         return jr({"ok": False, "error": f"সর্বোচ্চ {ST.cfg['max_size_mb']} MB"}, 413)
-    kerr, kst = check_key_limits(key_obj, size)
-    if kerr:
-        return jr({"ok": False, "error": kerr}, kst)
     mime = _clean_mime(name0, str(d.get("mime") or ""))
     name = safe_name(name0, mime)
+    name = await unique_name(name)
     if blocked(name):
         return jr({"ok": False, "error": "এই ধরনের ফাইল নিষিদ্ধ"}, 415)
 
@@ -1883,39 +1697,28 @@ async def h_upload_init(request):
         csize = req_csize
     total_parts = (size + csize - 1) // csize
     uid = "up_" + secrets.token_hex(12)
-    up = {
-        "id": uid, "name": name, "size": size, "mime": mime, "chunk_size": csize,
-        "total_parts": total_parts, "parts": {}, "created": int(time.time()),
-        "key_id": key_obj["id"] if key_obj else "",
-    }
+    up = {"id": uid, "name": name, "size": size, "mime": mime, "chunk_size": csize,
+          "total_parts": total_parts, "parts": {}, "created": int(time.time())}
     ST.uploads[uid] = up
     _save_upload_session(up)
-    return jr({
-        "ok": True, "upload_id": uid, "name": name, "chunk_size": csize,
-        "total_parts": total_parts, "uploaded_parts": [],
-    })
+    return jr({"ok": True, "upload_id": uid, "name": name, "chunk_size": csize,
+               "total_parts": total_parts, "uploaded_parts": []})
 
 
 async def h_upload_status(request):
-    who, _, aerr, ast = auth_api_or_session(request)
-    if not who:
-        return jr({"ok": False, "error": aerr}, ast)
+    if not (api_ok(request) or False):
+        return jr({"ok": False, "error": "অনুমতি নেই"}, 401)
     uid = request.query.get("id", "")
     up = _load_upload_session(uid)
     if not up:
         return jr({"ok": False, "error": "আপলোড সেশন পাওয়া যায়নি"}, 404)
-    return jr({
-        "ok": True, "upload_id": uid, "total_parts": up["total_parts"],
-        "chunk_size": up["chunk_size"], "uploaded_parts": sorted(int(k) for k in up["parts"]),
-    })
+    return jr({"ok": True, "upload_id": uid, "total_parts": up["total_parts"],
+               "chunk_size": up["chunk_size"], "uploaded_parts": sorted(int(k) for k in up["parts"])})
 
 
 async def h_upload_chunk(request):
-    who, _, aerr, ast = auth_api_or_session(request)
-    if not who:
-        return jr({"ok": False, "error": aerr}, ast)
-    if who == "key" and not ST.cfg.get("api_upload", True):
-        return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
+    if not (api_ok(request) or False):
+        return jr({"ok": False, "error": "অনুমতি নেই"}, 401)
     if not ready():
         return jr({"ok": False, "error": ST.error or "সার্ভার প্রস্তুত নয়"}, 503)
 
@@ -1952,11 +1755,8 @@ async def h_upload_chunk(request):
 
 
 async def h_upload_complete(request):
-    who, key_obj, aerr, ast = auth_api_or_session(request)
-    if not who:
-        return jr({"ok": False, "error": aerr}, ast)
-    if who == "key" and not ST.cfg.get("api_upload", True):
-        return jr({"ok": False, "error": "API আপলোড বন্ধ আছে"}, 403)
+    if not (api_ok(request) or False):
+        return jr({"ok": False, "error": "অনুমতি নেই"}, 401)
     if not ready():
         return jr({"ok": False, "error": ST.error or "সার্ভার প্রস্তুত নয়"}, 503)
 
@@ -1968,14 +1768,12 @@ async def h_upload_complete(request):
     if up:
         name, size, mime, total_parts = up["name"], up["size"], up["mime"], up["total_parts"]
         parts_map = dict(up["parts"])
-        key_id = (key_obj["id"] if key_obj else "") or up.get("key_id", "")
     else:
-        name = safe_name(str(d.get("name") or "file"), str(d.get("mime") or ""))
+        name = (ST.uploads.get(str(d.get("upload_id"))) or _load_upload_session(str(d.get("upload_id"))) or {}).get("name") or safe_name(str(d.get("name") or "file"), str(d.get("mime") or ""))
         size = int(d.get("size") or 0)
         mime = _clean_mime(name, str(d.get("mime") or ""))
         total_parts = len(receipts)
         parts_map = {}
-        key_id = key_obj["id"] if key_obj else ""
 
     if total_parts <= 0:
         return jr({"ok": False, "error": "কোনো অংশ পাওয়া যায়নি"}, 400)
@@ -1995,8 +1793,6 @@ async def h_upload_complete(request):
     except Exception as e:
         return jr({"ok": False, "error": f"ফাইনাল সেভ ব্যর্থ: {e}"}, 502)
 
-    if res.get("ok") and key_id:
-        await record_key_usage(key_id, size)
     _del_upload_session(uid)
     return upload_reply(request, [res])
 
@@ -2022,7 +1818,14 @@ async def h_upload_info(request):
             "delete": f"{u}/delete/<id>",
         },
         "link_formats": {"view_or_stream": f"{u}/f/<filename>", "direct_download": f"{u}/f/<filename>?dl=1"},
+        "examples": {
+            "html": f'<form action="{u}/upload" method="post" enctype="multipart/form-data"><input type="hidden" name="key" value="YOUR_API_KEY"><input type="file" name="file" required><button type="submit">Upload</button></form>',
+            "javascript": f'const fd = new FormData(); fd.append("file", fileInput.files[0]); fetch("{u}/upload", {{ method: "POST", headers: {{ "X-API-Key": "YOUR_API_KEY" }}, body: fd }}).then(r => r.json()).then(console.log);',
+            "python": f'import requests\nr = requests.post("{u}/upload", headers={{"X-API-Key": "YOUR_API_KEY"}}, files={{"file": open("photo.jpg", "rb")}})\nprint(r.json())',
+        },
     })
+
+
 
 
 async def handle_link_command(event, gid, bot_slot):
@@ -2051,13 +1854,10 @@ async def handle_link_command(event, gid, bot_slot):
         await event.reply("❌ প্রাইমারি গ্রুপ পাওয়া যায়নি।")
         return
 
-    existing = await resolve_by_name(name, use_cache=False)
-    is_dup = bool(existing and existing["id"] != replied.id)
-
     if gid == pg:
         mid_primary = replied.id
         code = encode_code(mid_primary)
-        vl, dl, _, _, _ = make_links(None, code, name, unique=is_dup)
+        vl, dl = make_links(None, code, name)
         gmap = await _replicate_to_other_groups(bot_slot, pg, replied, build_caption(name, size, vl, dl))
     else:
         try:
@@ -2072,7 +1872,7 @@ async def handle_link_command(event, gid, bot_slot):
                 pm = await bot_slot["client"].send_file(bot_slot["entities"][pg], replied.media, caption=f"📁 {name} ({human(size)})")
             mid_primary = pm.id
             code = encode_code(mid_primary)
-            vl, dl, _, _, _ = make_links(None, code, name, unique=is_dup)
+            vl, dl = make_links(None, code, name)
             cap = build_caption(name, size, vl, dl)
             try:
                 await bot_slot["client"].edit_message(bot_slot["entities"][pg], pm.id, cap, link_preview=False)
@@ -2083,13 +1883,14 @@ async def handle_link_command(event, gid, bot_slot):
             await event.reply(f"❌ লিংক তৈরি ব্যর্থ: {e}")
             return
 
-    if not is_dup:
-        ST.name_idx[name] = (pg, mid_primary)
-        ST.name_idx[name.lower()] = (pg, mid_primary)
+    ST.name_idx[name] = (pg, mid_primary)
+    ST.name_idx[name.lower()] = (pg, mid_primary)
     ST.fallback_idx[code] = (pg, mid_primary)
     ST.replicas[mid_primary] = gmap
     ST.stats = (0, None)
     await event.reply(f"📁 {name} ({human(size)})\n🔗 {vl}\n📥 {dl}", link_preview=False)
+
+
 
 
 def parse_range(h, size):
@@ -2106,12 +1907,13 @@ def parse_range(h, size):
 
 
 def not_found(msg="ফাইল পাওয়া যায়নি", status=404):
+    acc = "#4f8cff"
     return web.Response(
         status=status, content_type="text/html",
         text=f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
              f"<title>{status}</title><body style='font-family:system-ui,sans-serif;background:#0d0f14;color:#e8eaf0;"
              f"display:grid;place-items:center;height:100vh;margin:0'><div style='text-align:center;padding:20px'>"
-             f"<h1 style='font-size:64px;margin:0;color:#4f8cff'>{status}</h1>"
+             f"<h1 style='font-size:64px;margin:0;color:{acc}'>{status}</h1>"
              f"<p style='color:#8b93a5'>{html.escape(msg)}</p></div>",
     )
 
@@ -2292,6 +2094,7 @@ async def h_file(request):
     if request.query.get("dl") in ("1", "true", "yes"):
         inline = False
 
+    name = re.sub(r"~\d+(?=\.[^.]*$|$)", "", name)
     ascii_name = re.sub(r"[^\x20-\x7e]", "_", name).replace('"', "_")
     ttl = int(ST.cfg.get("cache_seconds", 300))
     headers = {
@@ -2300,7 +2103,6 @@ async def h_file(request):
         "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
         "Cache-Control": f"public, max-age={ttl}" if ttl else "no-store",
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
         "Cross-Origin-Resource-Policy": "cross-origin",
         "X-Content-Type-Options": "nosniff",
     }
@@ -2308,28 +2110,12 @@ async def h_file(request):
         headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
 
     if not rec["chunked"] and (rec.get("is_photo") or not size):
-        if request.method == "HEAD" and size:
-            headers["Content-Length"] = str(size)
+        if request.method == "HEAD":
+            headers["Content-Length"] = str(size or 0)
             return web.Response(status=200, headers=headers)
         data = await _download_small_media(rec["parts"][0]["g"])
         if not data:
             return not_found("মিডিয়া ডাউনলোড করা যায়নি", 502)
-        if request.method == "HEAD":
-            headers["Content-Length"] = str(len(data))
-            return web.Response(status=200, headers=headers)
-        rng = request.headers.get("Range")
-        if rng:
-            try:
-                r = parse_range(rng, len(data))
-                if r:
-                    s0, e0 = r
-                    headers["Content-Length"] = str(e0 - s0 + 1)
-                    headers["Content-Range"] = f"bytes {s0}-{e0}/{len(data)}"
-                    ST.counters["downloads"] += 1
-                    ST.counters["download_bytes"] += (e0 - s0 + 1)
-                    return web.Response(body=data[s0:e0 + 1], status=206, headers=headers)
-            except ValueError:
-                return web.Response(status=416, headers={"Content-Range": f"bytes */{len(data)}"})
         ST.counters["downloads"] += 1
         ST.counters["download_bytes"] += len(data)
         headers["Content-Length"] = str(len(data))
@@ -2370,21 +2156,26 @@ async def h_file(request):
     return resp
 
 
+
+
 def render_page(name, **extra):
-    t = PAGES[name]
-    for k, v in extra.items():
+    t = PAGES["app.html"].split("{{SPLIT}}")[name == "panel.html"].strip()
+    vals = {"SITE": html.escape(ST.cfg.get("site_name", "Ay Storage Server")),
+            "ACCENT": html.escape(ST.cfg.get("accent", "#4f8cff")), **extra}
+    for k, v in vals.items():
         t = t.replace("{{" + k + "}}", v)
     return t
 
 
 async def h_index(request):
     base_url(request)
-    mode = "setup" if not pw_configured() else ("panel" if authed(request) else "login")
-    return web.Response(
-        text=render_page("index.html", MODE=mode),
-        content_type="text/html",
-        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
-    )
+    if not pw_configured():
+        page = render_page("login.html", MODE="setup")
+    elif authed(request):
+        page = render_page("panel.html")
+    else:
+        page = render_page("login.html", MODE="login")
+    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
 
 
 async def h_health(request):
@@ -2431,8 +2222,7 @@ def need_auth(fn):
 
 def need_api(fn):
     async def w(request):
-        who, _, err, st = auth_api_or_session(request)
-        return await fn(request) if who else jr({"ok": False, "error": err}, st)
+        return await fn(request) if api_ok(request) else jr({"ok": False, "error": "অনুমতি নেই"}, 401)
     return w
 
 
@@ -2448,6 +2238,7 @@ CORS = {
 @web.middleware
 async def guard(request, handler):
     cors = request.path.startswith(CORS_PATHS)
+    KEY_LIMIT.set(int((find_key(req_key(request)) or {}).get("max_mb") or 0))
     if request.method == "OPTIONS":
         return web.Response(status=204, headers=CORS if cors else {})
     if request.method not in ("GET", "HEAD") and request.path.startswith("/api/"):
@@ -2456,10 +2247,8 @@ async def guard(request, handler):
         if origin and not has_key:
             o_host = urlparse(origin).netloc.lower()
             allowed = {request.host.lower(), req_host(request).lower()}
-            for pu in ST.core.get("public_urls") or []:
-                netloc = urlparse(pu).netloc.lower()
-                if netloc:
-                    allowed.add(netloc)
+            if cget("public_url"):
+                allowed.update(urlparse(x).netloc.lower() for x in cget("public_url").split())
             if o_host not in allowed:
                 return jr({"ok": False, "error": "অননুমোদিত অরিজিন"}, 403)
     try:
@@ -2474,6 +2263,8 @@ async def guard(request, handler):
     if cors:
         resp.headers.update(CORS)
     return resp
+
+
 
 
 @need_auth
@@ -2496,8 +2287,7 @@ async def h_status(request):
         "api_id": api_id, "api_hash": mask(cget("api_hash")), "has_api": bool(api_id and cget("api_hash")),
         "cfg": {k: ST.cfg.get(k, v) for k, v in DEFAULTS.items() if k in SCHEMA},
         "api_keys": ST.cfg.get("api_keys") or [],
-        "public_urls": ST.core.get("public_urls") or [],
-        "auto_url": cget("_auto_url"), "base_url": base_url(request),
+        "public_url": cget("public_url"), "auto_url": cget("_auto_url"), "base_url": base_url(request),
         "render_key": mask(cget("render_key")), "render_service": cget("render_service"),
         "persist": persistence(), "counters": ST.counters, "uptime": int(time.time() - STARTED),
         "python": sys.version.split()[0],
@@ -2510,22 +2300,18 @@ async def h_files(request):
         return jr({"ok": False, "error": ST.error or "প্রস্তুত নয়"}, 503)
     limit = max(1, min(int(request.query.get("limit", 30)), 100))
     before = int(request.query.get("before", 0) or 0)
-    search = str(request.query.get("q", "") or "").strip()
-    kind = str(request.query.get("kind", "") or "").strip()
-    cap = 1200 if (search or kind) else 500
     try:
-        recs, nxt = await scan_group_messages(primary_group(), limit, before, scan_cap=cap, search=search, kind=kind)
+        recs, nxt = await scan_group_messages(primary_group(), limit, before)
     except Exception as e:
         return jr({"ok": False, "error": str(e)}, 502)
     items = []
     for r in recs:
-        vl, dl, lv, ld, links = make_links(request, r["code"], r["name"], unique=r.get("unique_link", False))
+        vl, dl = make_links(request, r["code"], r["name"])
         items.append({
             "id": r["id"], "code": r["code"], "name": r["name"], "size": r["size"],
-            "mime": r["mime"], "kind": kind_of(r["mime"], r["name"]), "date": r["date"],
+            "mime": r["mime"], "kind": kind_of(r["mime"]), "date": r["date"],
             "chunked": r["chunked"], "chunks": len(r["parts"]),
             "link": vl, "download_link": dl,
-            "local_link": lv, "local_download_link": ld, "links": links,
         })
     return jr({"ok": True, "items": items, "next": nxt})
 
@@ -2631,13 +2417,23 @@ def validate(d):
             continue
         t = spec[0]
         try:
-            if t == "int":
+            if t == "str":
+                s = str(v).strip()
+                if not (spec[1] <= len(s) <= spec[2]):
+                    raise ValueError(f"{spec[1]}–{spec[2]} অক্ষর হতে হবে")
+                clean[k] = s
+            elif t == "int":
                 n = int(v)
                 if not (spec[1] <= n <= spec[2]):
                     raise ValueError(f"{spec[1]} থেকে {spec[2]}-এর মধ্যে হতে হবে")
                 clean[k] = n
             elif t == "bool":
                 clean[k] = bool(v)
+            elif t == "color":
+                s = str(v).strip()
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+                    raise ValueError("রঙ #RRGGBB ফরম্যাটে দিন")
+                clean[k] = s.lower()
             elif t == "exts":
                 parts = [p.strip().lower().lstrip(".") for p in re.split(r"[,\s]+", str(v)) if p.strip()]
                 if any(not re.fullmatch(r"[a-z0-9]{1,10}", p) for p in parts):
@@ -2664,64 +2460,18 @@ async def h_set_general(request):
 async def h_apikey_create(request):
     d = await request.json()
     name = str(d.get("name") or "").strip()[:40] or f"Key #{len(ST.cfg.get('api_keys') or []) + 1}"
-    custom_key = str(d.get("key") or "").strip()
-    if custom_key:
-        if not re.fullmatch(r"[A-Za-z0-9._-]{4,128}", custom_key):
-            return jr({"ok": False, "error": "Key ৪–১২৮ অক্ষরের (A-Z, 0-9, ., _, -) হতে হবে"}, 400)
-        if find_key(custom_key):
-            return jr({"ok": False, "error": "এই Key আগেই তৈরি করা আছে"}, 400)
-        key_val = custom_key
-    else:
-        key_val = "ays_" + secrets.token_urlsafe(22)
-
-    expire_days = max(0, int(d.get("expire_days") or 0))
-    max_file_mb = max(0, int(d.get("max_file_mb") or 0))
-    quota_mb = max(0, int(d.get("quota_mb") or 0))
-    now = int(time.time())
-    expires_at = (now + expire_days * 86400) if expire_days > 0 else 0
-
-    item = _normalize_key_item({
-        "id": secrets.token_hex(6),
-        "name": name,
-        "key": key_val,
-        "created": now,
-        "expire_days": expire_days,
-        "expires_at": expires_at,
-        "max_file_mb": max_file_mb,
-        "quota_mb": quota_mb,
-        "used_bytes": 0,
-        "uploads": 0,
-        "enabled": True,
-    })
+    item = {"id": secrets.token_hex(6), "name": name, "key": "ays_" + secrets.token_urlsafe(22), "created": int(time.time())}
+    custom = str(d.get("key") or "").strip()
+    if custom:
+        if not re.fullmatch(r"[\w-]{12,80}", custom) or any(x.get("key") == custom for x in ST.cfg.get("api_keys") or []):
+            return jr({"ok": False, "error": "Key: ১২-৮০ অক্ষর, অনন্য"}, 400)
+        item["key"] = custom
+    days = max(0, int(d.get("days") or 0))
+    item["expires"] = int(time.time()) + days * 86400 if days else 0
+    item["max_mb"] = max(0, int(d.get("max_mb") or 0))
     ST.cfg.setdefault("api_keys", []).append(item)
     await persist_cfg()
     return jr({"ok": True, "item": item})
-
-
-@need_auth
-async def h_apikey_update(request):
-    kid = request.match_info["kid"]
-    d = await request.json()
-    target = next((k for k in (ST.cfg.get("api_keys") or []) if k.get("id") == kid), None)
-    if not target:
-        return jr({"ok": False, "error": "Key পাওয়া যায়নি"}, 404)
-    if "enabled" in d:
-        target["enabled"] = bool(d["enabled"])
-    if "name" in d and str(d["name"]).strip():
-        target["name"] = str(d["name"]).strip()[:40]
-    if "expire_days" in d:
-        ed = max(0, int(d["expire_days"] or 0))
-        target["expire_days"] = ed
-        target["expires_at"] = (int(time.time()) + ed * 86400) if ed > 0 else 0
-    if "max_file_mb" in d:
-        target["max_file_mb"] = max(0, int(d["max_file_mb"] or 0))
-    if "quota_mb" in d:
-        target["quota_mb"] = max(0, int(d["quota_mb"] or 0))
-    if d.get("reset_usage"):
-        target["used_bytes"] = 0
-        target["uploads"] = 0
-    await persist_cfg()
-    return jr({"ok": True, "item": target})
 
 
 @need_auth
@@ -2774,12 +2524,7 @@ async def h_logout_all(request):
 @need_auth
 async def h_set_telegram(request):
     d = await request.json()
-    old_core = {
-        **ST.core,
-        "bots": list(ST.core.get("bots") or []),
-        "groups": list(ST.core.get("groups") or []),
-        "public_urls": list(ST.core.get("public_urls") or []),
-    }
+    old_core = {**ST.core, "bots": list(ST.core.get("bots") or []), "groups": list(ST.core.get("groups") or [])}
     old_cfg = dict(ST.cfg)
 
     api_id = str(d.get("api_id", "")).strip()
@@ -2843,10 +2588,8 @@ async def h_set_telegram(request):
     if ready():
         await save_config()
     res = await core_save()
-    resp = jr({
-        "ok": True, "online_bots": len(active_bots()), "total_bots": len(bots),
-        "groups": len(groups), **res, "sync_msg": ST.sync_msg,
-    })
+    resp = jr({"ok": True, "online_bots": len(active_bots()), "total_bots": len(bots),
+               "groups": len(groups), **res, "sync_msg": ST.sync_msg})
     set_cookie(resp, request)
     return resp
 
@@ -2854,29 +2597,14 @@ async def h_set_telegram(request):
 @need_auth
 async def h_set_server(request):
     d = await request.json()
-    urls = list(ST.core.get("public_urls") or [])
-
-    if "add_url" in d:
-        u = str(d["add_url"]).strip().rstrip("/")
-        if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", u):
-            return jr({"ok": False, "error": "URL ঠিক নয় (https:// দিয়ে শুরু করুন)"}, 400)
-        if u not in urls:
-            urls.append(u)
-        ST.core["public_urls"] = urls
-    elif "remove_url" in d:
-        ru = str(d["remove_url"]).strip().rstrip("/")
-        ST.core["public_urls"] = [x for x in urls if x != ru]
-    elif "primary_url" in d:
-        pu = str(d["primary_url"]).strip().rstrip("/")
-        if pu in urls:
-            urls.remove(pu)
-            urls.insert(0, pu)
-            ST.core["public_urls"] = urls
-    elif "public_urls" in d:
-        ST.core["public_urls"] = parse_urls(d["public_urls"])
-    elif "public_url" in d:
-        ST.core["public_urls"] = parse_urls(d["public_url"])
-
+    if "public_url" in d:
+        urls = [x.rstrip("/") for x in str(d["public_url"]).split()]
+        if any(not re.fullmatch(r"https?://[^\s/]+(/\S*)?", x) for x in urls):
+            return jr({"ok": False, "error": "URL ঠিক নয়"}, 400)
+        u = "\n".join(dict.fromkeys(urls))
+        ST.core["public_url"] = u
+        if not u:
+            ST.core.pop("public_url", None)
     if str(d.get("render_key", "")).strip():
         ST.core["render_key"] = str(d["render_key"]).strip()
     if "render_service" in d and str(d["render_service"]).strip():
@@ -2886,11 +2614,7 @@ async def h_set_server(request):
         ST.core["render_service"] = sid
     if not ST.core.get("render_service") and os.getenv("RENDER_SERVICE_ID"):
         ST.core["render_service"] = os.getenv("RENDER_SERVICE_ID")
-
-    _sync_core_env_strings()
     ST.meta_cache.clear()
-    if ready():
-        await save_config()
     res = await core_save()
     return jr({"ok": True, **res, "sync_msg": ST.sync_msg})
 
@@ -2930,6 +2654,8 @@ async def h_restart(request):
     return jr({"ok": True})
 
 
+
+
 def _bk_key(passphrase, salt):
     return base64.urlsafe_b64encode(hashlib.pbkdf2_hmac("sha256", passphrase.encode(), salt, 200000))
 
@@ -2938,10 +2664,10 @@ def backup_encode(passphrase):
     core_out = {
         "api_id": cget("api_id"), "api_hash": cget("api_hash"),
         "bots": list(ST.core.get("bots") or []), "groups": list(ST.core.get("groups") or []),
-        "public_urls": list(ST.core.get("public_urls") or []),
-        "pw": cget("pw"), "render_key": cget("render_key"), "render_service": cget("render_service"),
+        "pw": cget("pw"), "public_url": cget("public_url"),
+        "render_key": cget("render_key"), "render_service": cget("render_service"),
     }
-    payload = {"v": 3, "t": int(time.time()), "app": VERSION, "core": core_out, "cfg": dict(ST.cfg)}
+    payload = {"v": 2, "t": int(time.time()), "app": VERSION, "core": core_out, "cfg": dict(ST.cfg)}
     salt = secrets.token_bytes(16)
     tok = Fernet(_bk_key(passphrase, salt)).encrypt(json.dumps(payload, ensure_ascii=False).encode()).decode()
     return BACKUP_PREFIX + base64.urlsafe_b64encode(salt).decode().rstrip("=") + "." + tok
@@ -2980,13 +2706,12 @@ async def h_backup_create(request):
             b0 = primary_bot()
             sent_count = 0
             for gid in ST.core.get("groups") or []:
-                bot = b0 if gid in b0["entities"] else next((b for b in active_bots() if gid in b["entities"]), None)
-                if not bot:
+                if gid not in b0["entities"]:
                     continue
                 try:
                     bio = io.BytesIO((f"Ay Storage Server backup — {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\n\n{code}\n").encode("utf-8"))
                     bio.name = "aystorage-backup.txt"
-                    await bot["client"].send_file(bot["entities"][gid], bio, force_document=True, caption=f"{BACKUP_MARK}\n🔐 ব্যাকআপ কোড")
+                    await b0["client"].send_file(b0["entities"][gid], bio, force_document=True, caption=f"{BACKUP_MARK}\n🔐 ব্যাকআপ কোড")
                     sent_count += 1
                 except Exception as e:
                     send_err = f"গ্রুপে পাঠানো যায়নি: {e}"
@@ -3004,22 +2729,13 @@ async def h_backup_restore(request):
         await asyncio.sleep(0.5)
         return jr({"ok": False, "error": str(e)}, 400)
 
-    old_core = {
-        **ST.core,
-        "bots": list(ST.core.get("bots") or []),
-        "groups": list(ST.core.get("groups") or []),
-        "public_urls": list(ST.core.get("public_urls") or []),
-    }
+    old_core = {**ST.core, "bots": list(ST.core.get("bots") or []), "groups": list(ST.core.get("groups") or [])}
     old_cfg = dict(ST.cfg)
 
     ci = data["core"]
-    for k in ("api_id", "api_hash", "pw", "render_key", "render_service"):
+    for k in ("api_id", "api_hash", "pw", "public_url", "render_key", "render_service"):
         if ci.get(k):
             ST.core[k] = str(ci[k])
-    if ci.get("public_urls"):
-        ST.core["public_urls"] = parse_urls(ci["public_urls"])
-    elif ci.get("public_url"):
-        ST.core["public_urls"] = parse_urls(ci["public_url"])
     bots = parse_list(ci.get("bots") or ci.get("token") or "")
     groups = [g for g in (norm_gid(x) for x in parse_list(ci.get("groups") or ci.get("group_id") or "")) if g]
     if bots:
@@ -3031,7 +2747,6 @@ async def h_backup_restore(request):
     if (data.get("cfg") or {}).get("api_key") and not cfg_in.get("api_keys"):
         cfg_in["api_keys"] = [{"id": "default", "name": "Restored Key", "key": data["cfg"]["api_key"], "created": int(time.time())}]
     ST.cfg = {**DEFAULTS, **cfg_in}
-    ST.cfg["api_keys"] = _normalize_all_keys(ST.cfg.get("api_keys"))
     ST.cfg_mids.clear()
 
     await connect()
@@ -3042,7 +2757,6 @@ async def h_backup_restore(request):
         return jr({"ok": False, "error": "কানেক্ট ব্যর্থ: " + (err or "অজানা ত্রুটি")}, 400)
 
     ST.cfg = {**DEFAULTS, **cfg_in}
-    ST.cfg["api_keys"] = _normalize_all_keys(ST.cfg.get("api_keys"))
     ensure_secrets()
     ST.meta_cache.clear()
     ST.name_idx.clear()
@@ -3056,6 +2770,8 @@ async def h_backup_restore(request):
     if ST.core.get("pw") or os.getenv("ADMIN_PASSWORD"):
         set_cookie(resp, request)
     return resp
+
+
 
 
 async def cleanup_old_uploads():
@@ -3081,11 +2797,12 @@ async def on_startup(app):
     ST.sem = asyncio.Semaphore(int(ST.cfg.get("concurrency", 3)))
     if not ST.core.get("render_service") and os.getenv("RENDER_SERVICE_ID"):
         ST.core["render_service"] = os.getenv("RENDER_SERVICE_ID")
-    p = os.path.join(BASE_DIR, "index.html")
-    if not os.path.isfile(p):
-        p = os.path.join(BASE_DIR, "static", "index.html")
-    with open(p, encoding="utf-8") as f:
-        PAGES["index.html"] = f.read()
+    for n in ("app.html",):
+        p = os.path.join(BASE_DIR, n)
+        if not os.path.isfile(p):
+            p = os.path.join(BASE_DIR, "static", n)
+        with open(p, encoding="utf-8") as f:
+            PAGES[n] = f.read()
     app["tasks"] = [
         asyncio.create_task(boot()),
         asyncio.create_task(keepalive()),
@@ -3135,7 +2852,6 @@ def build_app():
     r.add_route("POST", "/delete/{mid:\\d+}", h_delete)
 
     r.add_post("/api/keys", h_apikey_create)
-    r.add_patch("/api/keys/{kid}", h_apikey_update)
     r.add_delete("/api/keys/{kid}", h_apikey_delete)
     r.add_post("/api/backup/create", h_backup_create)
     r.add_post("/api/backup/restore", h_backup_restore)
