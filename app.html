@@ -1,0 +1,1299 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0b0d12">
+<title>{{SITE}}</title>
+<style>
+  :root{--bg:#0b0d12;--card:#141821;--line:#242b38;--txt:#e8eaf0;--mut:#8b93a5;--acc:{{ACCENT}}}
+  *{box-sizing:border-box}
+  html,body{overflow-x:hidden;margin:0;min-height:100vh}
+  body{display:grid;place-items:center;padding:16px;background:
+    radial-gradient(700px 420px at 50% -8%,color-mix(in srgb,var(--acc) 28%,transparent),transparent),var(--bg);
+    color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans Bengali",sans-serif}
+  .card{width:min(410px,100%);background:var(--card);border:1px solid var(--line);border-radius:20px;padding:28px 22px;box-shadow:0 24px 70px #000a}
+  .logo{width:56px;height:56px;border-radius:16px;margin:0 auto 16px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--acc),color-mix(in srgb,var(--acc) 55%,#8b5cf6))}
+  .logo svg{width:28px;height:28px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  h1{font-size:21px;text-align:center;margin:0 0 6px;word-break:break-word}
+  p{color:var(--mut);text-align:center;margin:0 0 22px;font-size:14px;line-height:1.55}
+  .f{position:relative;margin-bottom:12px}
+  input{width:100%;padding:14px 56px 14px 14px;border-radius:12px;border:1px solid var(--line);background:#0e1219;color:var(--txt);font-size:16px;outline:none;transition:border-color .15s}
+  input:focus{border-color:var(--acc)}
+  .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;color:var(--mut);padding:8px;cursor:pointer;font-size:13px}
+  button.go{width:100%;margin-top:6px;padding:14px;border:0;border-radius:12px;background:var(--acc);color:#fff;font-size:16px;font-weight:600;cursor:pointer;transition:filter .15s}
+  button.go:hover{filter:brightness(1.1)} button.go:disabled{opacity:.6;cursor:default}
+  #err,#rerr{color:#ff7b7b;text-align:center;font-size:14px;min-height:20px;margin-top:12px}
+  textarea{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:#0e1219;color:var(--txt);font:14px ui-monospace,Menlo,Consolas,monospace;outline:none;resize:vertical;margin-bottom:12px}
+  textarea:focus{border-color:var(--acc)}
+  a.alt{display:block;text-align:center;margin-top:16px;font-size:13.5px;color:var(--acc);cursor:pointer;text-decoration:none}
+  .note{margin-top:14px;font-size:12.5px;color:var(--mut);text-align:center;line-height:1.55}
+</style>
+</head>
+<body>
+<form class="card" id="f" autocomplete="on">
+  <div class="logo"><svg viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.35 8.5 4.5 4.5 0 0 0 7 19z"/></svg></div>
+  <h1>{{SITE}}</h1>
+  <p id="sub"></p>
+  <div class="f"><input id="pw" type="password" autofocus required><button type="button" class="eye" id="eye">দেখুন</button></div>
+  <div class="f" id="f2" style="display:none"><input id="pw2" type="password" placeholder="পাসওয়ার্ড আবার লিখুন" autocomplete="new-password"></div>
+  <button class="go" id="b"></button>
+  <div id="err"></div>
+  <div class="note" id="note"></div>
+  <a class="alt" id="toRestore" style="display:none">ব্যাকআপ কোড আছে? ব্যাকআপ থেকে রিস্টোর করুন</a>
+</form>
+<form class="card" id="rf" style="display:none" autocomplete="off">
+  <div class="logo"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg></div>
+  <h1>ব্যাকআপ থেকে রিস্টোর</h1>
+  <p>আগের ব্যাকআপ কোড ও পাসফ্রেজ দিন — সব বট, গ্রুপ, API Key ও পুরোনো ফাইল-লিংক ফিরে আসবে।</p>
+  <textarea id="rcode" rows="5" placeholder="AYB2.…" required></textarea>
+  <div class="f"><input id="rpass" type="password" placeholder="ব্যাকআপ পাসফ্রেজ" required><button type="button" class="eye" id="reye">দেখুন</button></div>
+  <button class="go" id="rb">রিস্টোর করুন</button>
+  <div id="rerr"></div>
+  <a class="alt" id="toSetup">← নতুন পাসওয়ার্ড বানাতে ফিরুন</a>
+</form>
+<script>
+"use strict";
+const MODE = '{{MODE}}';
+const $ = id => document.getElementById(id);
+function togglePw(btn, inputs) {
+    const show = inputs[0].type === 'password';
+    inputs.forEach(i => { if (i)
+        i.type = show ? 'text' : 'password'; });
+    btn.textContent = show ? 'লুকান' : 'দেখুন';
+}
+if (MODE === 'setup') {
+    $('sub').textContent = 'স্বাগতম! শুরু করতে অ্যাডমিন পাসওয়ার্ড তৈরি করুন (কমপক্ষে ৬ অক্ষর)।';
+    $('pw').placeholder = 'নতুন পাসওয়ার্ড';
+    $('pw').autocomplete = 'new-password';
+    $('pw').minLength = 6;
+    $('f2').style.display = '';
+    $('pw2').required = true;
+    $('b').textContent = 'পাসওয়ার্ড সেট করে শুরু করুন';
+    $('note').textContent = 'এরপর টেলিগ্রামের API ID, Hash, বট টোকেন ও গ্রুপ আইডি প্যানেল থেকেই দিতে পারবেন।';
+    $('toRestore').style.display = '';
+    $('toRestore').onclick = () => { $('f').style.display = 'none'; $('rf').style.display = ''; $('rcode').focus(); };
+    $('toSetup').onclick = () => { $('rf').style.display = 'none'; $('f').style.display = ''; $('pw').focus(); };
+    $('reye').onclick = () => togglePw($('reye'), [$('rpass')]);
+    $('rf').onsubmit = async (e) => {
+        e.preventDefault();
+        const b = $('rb'), err = $('rerr');
+        err.textContent = '';
+        b.disabled = true;
+        b.textContent = 'রিস্টোর হচ্ছে…';
+        try {
+            const r = await fetch('/api/backup/restore', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code: $('rcode').value, passphrase: $('rpass').value })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (d.ok)
+                location.reload();
+            else
+                err.textContent = d.error || ('ব্যর্থ (' + r.status + ')');
+        }
+        catch (_) {
+            err.textContent = 'সার্ভারে সংযোগ হচ্ছে না';
+        }
+        b.disabled = false;
+        b.textContent = 'রিস্টোর করুন';
+    };
+}
+else {
+    $('sub').textContent = 'অ্যাডমিন প্যানেলে ঢুকতে পাসওয়ার্ড দিন';
+    $('pw').placeholder = 'পাসওয়ার্ড';
+    $('pw').autocomplete = 'current-password';
+    $('b').textContent = 'প্রবেশ করুন';
+}
+$('eye').onclick = () => togglePw($('eye'), MODE === 'setup' ? [$('pw'), $('pw2')] : [$('pw')]);
+$('f').onsubmit = async (e) => {
+    e.preventDefault();
+    const b = $('b'), err = $('err'), pw = $('pw').value;
+    err.textContent = '';
+    if (MODE === 'setup') {
+        if (pw.length < 6) {
+            err.textContent = 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষর হতে হবে';
+            return;
+        }
+        if (pw !== $('pw2').value) {
+            err.textContent = 'দুই জায়গায় পাসওয়ার্ড মেলেনি';
+            return;
+        }
+    }
+    b.disabled = true;
+    try {
+        const r = await fetch(MODE === 'setup' ? '/api/setup' : '/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pw })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.ok)
+            location.reload();
+        else
+            err.textContent = d.error || ('ব্যর্থ (' + r.status + ')');
+    }
+    catch (_) {
+        err.textContent = 'সার্ভারে সংযোগ হচ্ছে না';
+    }
+    b.disabled = false;
+};
+</script>
+</body>
+</html>
+{{SPLIT}}
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0b0d12">
+<title>{{SITE}} — অ্যাডমিন</title>
+<style>
+  :root{--bg:#0b0d12;--side:#0e1118;--card:#141821;--card2:#1a2029;--line:#242b38;--txt:#e8eaf0;--mut:#8b93a5;--acc:{{ACCENT}};--ok:#35d49a;--bad:#ff6b6b;--warn:#f5b84b;--r:16px}
+  *{box-sizing:border-box}
+  html,body{overflow-x:hidden;margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans Bengali",sans-serif;font-size:15px;line-height:1.45;-webkit-text-size-adjust:100%}
+  svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .app{display:grid;grid-template-columns:230px 1fr;min-height:100vh;width:100%}
+  aside{background:var(--side);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:4px}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 16px;font-weight:700;font-size:16px;min-width:0}
+  .brand .lg{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;background:linear-gradient(135deg,var(--acc),color-mix(in srgb,var(--acc) 55%,#8b5cf6));color:#fff}
+  .brand span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .nb{display:flex;align-items:center;gap:11px;background:none;border:0;color:var(--mut);padding:11px 12px;border-radius:11px;font-size:14.5px;cursor:pointer;text-align:left;width:100%;transition:.15s}
+  .nb:hover{background:var(--card);color:var(--txt)}
+  .nb.on{background:color-mix(in srgb,var(--acc) 16%,transparent);color:var(--acc);font-weight:600}
+  .sp{flex:1}
+  .ver{font-size:11.5px;color:var(--mut);padding:8px 12px;line-height:1.5}
+  .main{min-width:0;width:100%;overflow-x:hidden}
+  header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:12px 18px;flex-wrap:wrap}
+  header h2{font-size:17px;margin:0;flex:1;min-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-radius:99px;background:var(--card2);border:1px solid var(--line);white-space:nowrap}
+  .badge i{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+  .badge.ok i{background:var(--ok);box-shadow:0 0 8px var(--ok)} .badge.bad i{background:var(--bad)}
+  .wrap{padding:18px;max-width:960px;margin:0 auto 90px;width:100%}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px;min-width:0}
+  .card h3{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:8px}
+  .card .sub{color:var(--mut);font-size:13px;margin:0 0 14px;line-height:1.5}
+  .hint{color:var(--mut);font-size:13px;line-height:1.55;margin:6px 0;word-break:break-word}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  label{display:block;font-size:13px;color:var(--mut);margin:14px 0 6px}
+  label:first-child{margin-top:0}
+  input[type=text],input[type=password],input[type=number],input[type=url],textarea,select{width:100%;max-width:100%;padding:12px;border-radius:11px;border:1px solid var(--line);background:#0e1219;color:var(--txt);font-size:15px;outline:none;font-family:inherit;transition:border-color .15s}
+  input:focus,textarea:focus,select:focus{border-color:var(--acc)}
+  input[type=color]{width:46px;height:42px;padding:3px;border-radius:10px;border:1px solid var(--line);background:#0e1219;cursor:pointer}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--acc);color:#fff;border:0;padding:10px 15px;border-radius:11px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;font-family:inherit;transition:filter .15s;white-space:nowrap}
+  .btn:hover{filter:brightness(1.1)} .btn:disabled{opacity:.55;cursor:default}
+  .btn.sec{background:var(--card2);color:var(--txt);border:1px solid var(--line)}
+  .btn.red{background:#2f1a1f;color:var(--bad);border:1px solid #5a2a31}
+  .btn.sm{padding:7px 11px;font-size:13px;border-radius:9px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .sw{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+  .sw:first-of-type{border-top:0}
+  .sw .t{flex:1;min-width:0} .sw .t b{display:block;font-size:14.5px;font-weight:600} .sw .t span{font-size:12.5px;color:var(--mut)}
+  .tg{position:relative;width:44px;height:25px;flex:none;margin-top:2px}
+  .tg input{opacity:0;width:100%;height:100%;position:absolute;margin:0;cursor:pointer;z-index:2}
+  .tg i{position:absolute;inset:0;background:#2a3342;border-radius:99px;transition:.2s}
+  .tg i:after{content:"";position:absolute;left:3px;top:3px;width:19px;height:19px;border-radius:50%;background:#fff;transition:.2s}
+  .tg input:checked+i{background:var(--acc)} .tg input:checked+i:after{transform:translateX(19px)}
+  .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:13px;min-width:0}
+  .tile b{font-size:19px;display:block;margin-bottom:2px;word-break:break-word} .tile span{font-size:12px;color:var(--mut)}
+  .drop{border:2px dashed var(--line);border-radius:var(--r);padding:34px 12px;text-align:center;cursor:pointer;color:var(--mut);transition:.15s}
+  .drop:hover,.drop.over{border-color:var(--acc);color:var(--txt);background:color-mix(in srgb,var(--acc) 8%,transparent)}
+  .drop svg{width:34px;height:34px;margin-bottom:8px;color:var(--acc)}
+  .up{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px;min-width:0}
+  .up .nm{font-size:14px;word-break:break-word;display:flex;justify-content:space-between;gap:8px;align-items:center}
+  .bar{height:6px;background:#0e1219;border-radius:9px;overflow:hidden;margin:8px 0}
+  .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .15s}
+  .lnk{display:flex;gap:6px;margin-top:7px;align-items:center;min-width:0}
+  .lnk input{flex:1;font-size:12.5px;padding:8px 10px;min-width:0}
+  .file{display:flex;gap:11px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);min-width:0}
+  .file:last-child{border:0}
+  .th{width:50px;height:50px;border-radius:11px;background:var(--card2);display:grid;place-items:center;flex:none;overflow:hidden;color:var(--mut)}
+  .th img{width:100%;height:100%;object-fit:cover}
+  .fi{flex:1;min-width:0}
+  .fi .n{font-size:14px;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .fi .m{font-size:12px;color:var(--mut);margin-top:3px;word-break:break-word}
+  .acts{display:flex;gap:5px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+  .chip{background:var(--card2);border:1px solid var(--line);color:var(--mut);padding:6px 12px;border-radius:99px;font-size:13px;cursor:pointer;white-space:nowrap}
+  .chip.on{background:color-mix(in srgb,var(--acc) 18%,transparent);border-color:var(--acc);color:var(--acc)}
+  .sub-nav{display:flex;gap:6px;margin-bottom:14px;overflow-x:auto;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+  .box{border-radius:12px;padding:11px 13px;font-size:13.5px;margin-bottom:12px;line-height:1.55;word-break:break-word}
+  .box.warn{background:#2f2713;border:1px solid #5a4a1f;color:var(--warn)}
+  .box.err{background:#2f1a1f;border:1px solid #5a2a31;color:var(--bad)}
+  .box.ok{background:#12291f;border:1px solid #1f5a40;color:var(--ok)}
+  .box.info{background:#14202f;border:1px solid #23405f;color:#8ec5ff}
+  .item-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;background:#0e1219;border:1px solid var(--line);margin-bottom:8px;min-width:0;flex-wrap:wrap}
+  .item-row .info{flex:1;min-width:160px}
+  .item-row .info b{display:block;font-size:14px;word-break:break-word}
+  .item-row .info small{display:block;color:var(--mut);font-size:12px;word-break:break-all}
+  .ck{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+  .ck:last-child{border:0}
+  .ck .d{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:12px;margin-top:1px}
+  .ck .d.y{background:#12291f;color:var(--ok)} .ck .d.n{background:#2f1a1f;color:var(--bad)}
+  .ck small{display:block;color:var(--mut);font-size:12.5px;word-break:break-word}
+  .steps{counter-reset:s;margin:0;padding:0;list-style:none}
+  .steps li{counter-increment:s;display:flex;gap:12px;padding:9px 0;font-size:14px}
+  .steps li:before{content:counter(s);width:24px;height:24px;border-radius:50%;background:var(--card2);border:1px solid var(--line);display:grid;place-items:center;font-size:12px;flex:none;color:var(--acc);font-weight:700}
+  .steps li.done:before{content:"✓";background:#12291f;border-color:#1f5a40;color:var(--ok)}
+  .steps li.done{color:var(--mut)}
+  pre{background:#0a0d12;border:1px solid var(--line);border-radius:11px;padding:12px;overflow-x:auto;font-size:12px;margin:8px 0;line-height:1.6;max-width:100%}
+  .logs{max-height:440px;overflow:auto;font:12px/1.65 ui-monospace,Menlo,Consolas,monospace;background:#0a0d12;border:1px solid var(--line);border-radius:11px;padding:10px}
+  .logs div{white-space:pre-wrap;word-break:break-word} .logs .WARNING{color:var(--warn)} .logs .ERROR{color:var(--bad)} .logs time{color:var(--mut)}
+  a{color:var(--acc)}
+  code{background:var(--card2);padding:1px 6px;border-radius:6px;font-size:12.5px;word-break:break-all}
+  #toast{position:fixed;left:50%;bottom:84px;transform:translate(-50%,10px);background:#252d3b;border:1px solid var(--line);padding:11px 18px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:.2s;max-width:90vw;z-index:50;box-shadow:0 10px 30px #0008;text-align:center}
+  #toast.show{opacity:1;transform:translate(-50%,0)} #toast.bad{border-color:#5a2a31;color:var(--bad)}
+  .hide{display:none!important}
+  @media(max-width:860px){
+    .app{grid-template-columns:1fr}
+    aside{position:fixed;top:auto;bottom:0;left:0;right:0;height:auto;flex-direction:row;padding:5px 4px calc(5px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid var(--line);z-index:30;gap:1px;justify-content:space-around}
+    .brand,.sp,.ver{display:none}
+    .nb{flex-direction:column;gap:2px;font-size:10.5px;padding:6px 2px;text-align:center;justify-content:center;flex:1;min-width:0}
+    .nb span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+    .wrap{padding:12px;margin-bottom:92px}
+    header{padding:10px 12px}
+    .tiles{grid-template-columns:1fr 1fr} .grid2{grid-template-columns:1fr}
+    input[type=text],input[type=password],input[type=number],input[type=url],textarea,select{font-size:16px}
+    .file{flex-wrap:wrap}
+    .acts{width:100%;justify-content:flex-start;padding-left:61px}
+    #toast{bottom:86px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <div class="brand"><div class="lg"><svg class="i" data-i="cloud"></svg></div><span>{{SITE}}</span></div>
+  <button class="nb on" data-t="dash"><svg class="i" data-i="home"></svg><span>ড্যাশবোর্ড</span></button>
+  <button class="nb" data-t="up"><svg class="i" data-i="upload"></svg><span>আপলোড</span></button>
+  <button class="nb" data-t="files"><svg class="i" data-i="folder"></svg><span>ফাইল</span></button>
+  <button class="nb" data-t="set"><svg class="i" data-i="gear"></svg><span>সেটিংস</span></button>
+  <button class="nb" data-t="api"><svg class="i" data-i="code"></svg><span>API</span></button>
+  <button class="nb" data-t="logs"><svg class="i" data-i="list"></svg><span>লগ</span></button>
+  <div class="sp"></div>
+  <div class="ver" id="ver"></div>
+</aside>
+<div class="main">
+<header>
+  <h2 id="title">ড্যাশবোর্ড</h2>
+  <span class="badge" id="badge"><i></i><b style="font-weight:500">…</b></span>
+  <button class="btn sec sm" onclick="logout()"><svg class="i" data-i="out"></svg>লগআউট</button>
+</header>
+<div class="wrap">
+  <div id="banner"></div>
+  <section id="t-dash">
+    <div id="setupCard" class="card hide">
+      <h3><svg class="i" data-i="rocket"></svg>সেটআপ গাইড</h3>
+      <ul class="steps" id="steps"></ul>
+      <div class="row" style="margin-top:8px"><button class="btn" onclick="go('set','tg')">টেলিগ্রাম সেটিংস খুলুন</button></div>
+    </div>
+    <div class="tiles">
+      <div class="tile"><b id="sCount">–</b><span>ফাইল</span></div>
+      <div class="tile"><b id="sSize">–</b><span>মোট সাইজ</span></div>
+      <div class="tile"><b id="cUp">–</b><span>আপলোড (সেশনে)</span></div>
+      <div class="tile"><b id="cDown">–</b><span>ডাউনলোড (সেশনে)</span></div>
+    </div>
+    <div class="card">
+      <h3><svg class="i" data-i="shield"></svg>বট ও গ্রুপ স্বাস্থ্য</h3>
+      <p class="sub" id="healthSub">সবগুলো বট, গ্রুপ ও অ্যাডমিন অনুমতি যাচাই করুন।</p>
+      <div id="checks"></div>
+      <div class="row" style="margin-top:12px"><button class="btn sec" onclick="runDiag()">পরীক্ষা করুন</button><button class="btn sec" onclick="reconnect()">রিকানেক্ট</button></div>
+    </div>
+    <div class="card">
+      <h3><svg class="i" data-i="db"></svg>ডাটা ও সেটিংস সুরক্ষা</h3>
+      <div id="persist"></div>
+    </div>
+  </section>
+  <section id="t-up" class="hide">
+    <div class="card">
+      <div class="drop" id="drop"><svg class="i" data-i="upload"></svg><div><b style="color:var(--txt)">ফাইল/ছবি বেছে নিন বা এখানে ছেড়ে দিন</b></div><div class="hint">একসাথে যত খুশি ফাইল। বড় ফাইল (<span id="chunkLbl">50 MB</span>+) স্বয়ংক্রিয়ভাবে ভাগ হয়ে যাবে ও নেট কাটলেও মাঝপথ থেকে রিজিউম হবে। Ctrl+V দিয়ে ছবি পেস্ট করা যায়। সর্বোচ্চ <span id="maxLbl">…</span></div></div>
+      <input type="file" id="pick" multiple class="hide">
+      <input type="file" id="pickImg" multiple accept="image/*,video/*" class="hide">
+      <div class="row" style="margin-top:12px">
+        <button class="btn sec sm" onclick="$('pick').click()">ফাইল বাছুন</button>
+        <button class="btn sec sm" onclick="$('pickImg').click()">ছবি/ভিডিও বাছুন</button>
+        <span style="flex:1"></span>
+        <button class="btn sm hide" id="copyAll" onclick="copyAllLinks(false)">সব ভিউ লিংক কপি</button>
+        <button class="btn sec sm hide" id="copyAllDl" onclick="copyAllLinks(true)">সব ডাউনলোড লিংক কপি</button>
+        <button class="btn sec sm hide" id="retryAll" onclick="retryFailed()">ব্যর্থগুলো আবার</button>
+        <button class="btn sec sm hide" id="clearDone" onclick="clearDone()">তালিকা মুছুন</button>
+      </div>
+      <div id="sum" class="hint hide" style="margin-top:10px"></div>
+      <div class="bar hide" id="sumBar"><i></i></div>
+      <div id="queue"></div>
+    </div>
+  </section>
+  <section id="t-files" class="hide">
+    <div class="card">
+      <div class="row"><input type="text" id="q" placeholder="নাম দিয়ে খুঁজুন…" style="flex:1;min-width:140px"><button class="btn sec" onclick="loadFiles(true);loadStats(true)"><svg class="i" data-i="refresh"></svg></button></div>
+      <div class="chips" id="chips">
+        <span class="chip on" data-k="">সব</span><span class="chip" data-k="image">ছবি</span><span class="chip" data-k="video">ভিডিও</span><span class="chip" data-k="audio">অডিও</span><span class="chip" data-k="app">অ্যাপ</span><span class="chip" data-k="file">অন্যান্য</span>
+      </div>
+      <div id="list" style="margin-top:6px"></div>
+      <div class="row" style="margin-top:12px"><button class="btn sec hide" id="more" onclick="loadFiles(false)">আরও দেখুন</button></div>
+    </div>
+  </section>
+  <section id="t-set" class="hide">
+    <div class="sub-nav" id="subnav">
+      <span class="chip on" data-s="tg">টেলিগ্রাম</span><span class="chip" data-s="gen">সাধারণ</span><span class="chip" data-s="sec">নিরাপত্তা</span><span class="chip" data-s="srv">সার্ভার</span><span class="chip" data-s="bk">ব্যাকআপ</span>
+    </div>
+    <div id="s-tg">
+      <div class="card">
+        <h3><svg class="i" data-i="key"></svg>API ID ও API Hash</h3>
+        <p class="sub"><a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> থেকে পাওয়া API ID ও API Hash দিন।</p>
+        <div class="grid2">
+          <div><label>API ID</label><input type="text" id="apiId" inputmode="numeric" placeholder="যেমন 1234567" autocomplete="off"></div>
+          <div><label>API Hash</label><input type="password" id="apiHash" placeholder="৩২ অক্ষরের হেক্স কোড" autocomplete="off"></div>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveApiCreds()">সেভ করুন</button></div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="rocket"></svg>টেলিগ্রাম বট সমূহ (যত ইচ্ছা তত)</h3>
+        <div id="botsList"></div>
+        <div class="row" style="margin-top:10px">
+          <input type="text" id="newBot" placeholder="নতুন বট টোকেন (123456:ABC…)" style="flex:1;min-width:180px" autocomplete="off">
+          <button class="btn" onclick="addBot()">+ বট যোগ করুন</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="folder"></svg>টেলিগ্রাম গ্রুপ সমূহ (মাল্টি-গ্রুপ ব্যাকআপ)</h3>
+        <div id="groupsList"></div>
+        <div class="row" style="margin-top:10px">
+          <input type="text" id="newGroup" placeholder="নতুন গ্রুপ আইডি (-1001234567890)" style="flex:1;min-width:180px" autocomplete="off">
+          <button class="btn" onclick="addGroup()">+ গ্রুপ যোগ করুন</button>
+        </div>
+        <div class="hint">গ্রুপে যেকোনো ফাইলের রিপ্লাইয়ে <code>/link</code> দিলে বট সরাসরি লিংক বানিয়ে দেবে এবং অন্য গ্রুপেও কপি রাখবে।</div>
+      </div>
+    </div>
+    <div id="s-gen" class="hide">
+      <div class="card">
+        <h3><svg class="i" data-i="gear"></svg>সাধারণ</h3>
+        <div class="grid2">
+          <div><label>সর্বোচ্চ ফাইল সাইজ (MB, সর্বোচ্চ ১০২৪০০ = ১০০ GB)</label><input type="number" id="c_max_size_mb" min="1" max="102400"></div>
+          <div><label>বড় ফাইল ভাগ করার সাইজ (MB, ১০–৫০০)</label><input type="number" id="c_chunk_size_mb" min="10" max="500"></div>
+        </div>
+        <div class="grid2">
+          <div><label>একসাথে কয়টি আপলোড</label><input type="number" id="c_concurrency" min="1" max="10"></div>
+          <div><label>ব্রাউজার ক্যাশ সময় (সেকেন্ড)</label><input type="number" id="c_cache_seconds" min="0" max="31536000"></div>
+        </div>
+        <label>নিষিদ্ধ এক্সটেনশন (কমা দিয়ে)</label><input type="text" id="c_blocked_ext" placeholder="exe, bat, scr">
+        <div class="sw" style="margin-top:12px"><div class="t"><b>টেলিগ্রামে টাইটেল ও লিংক ক্যাপশন</b></div><label class="tg"><input type="checkbox" id="c_caption"><i></i></label></div>
+        <div class="sw"><div class="t"><b>HTML স্যান্ডবক্স</b></div><label class="tg"><input type="checkbox" id="c_html_sandbox"><i></i></label></div>
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveGen()">সেভ করুন</button></div>
+      </div>
+    </div>
+    <div id="s-sec" class="hide">
+      <div class="card">
+        <h3><svg class="i" data-i="lock"></svg>অ্যাডমিন পাসওয়ার্ড</h3>
+        <div id="envPwNote" class="box info hide">সার্ভারের <code>ADMIN_PASSWORD</code> এনভায়রনমেন্ট ভেরিয়েবল সেট করা আছে — পাসওয়ার্ড পরিবর্তন করলেও সেটি লগইনে কার্যকর থাকবে।</div>
+        <label>বর্তমান পাসওয়ার্ড</label><input type="password" id="pwOld" autocomplete="current-password">
+        <label>নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label><input type="password" id="pwNew" autocomplete="new-password">
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="savePw()">পাসওয়ার্ড বদলান</button></div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="shield"></svg>লগইন সেশন</h3>
+        <label>লগইন সেশনের মেয়াদ (দিন)</label><input type="number" id="c_session_days" min="1" max="90">
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveGen()">সেভ করুন</button><button class="btn sec" onclick="logoutAll()">সব ডিভাইস থেকে লগআউট</button></div>
+      </div>
+      <div class="card">
+        <h3 style="color:var(--bad)"><svg class="i" data-i="warn"></svg>বিপজ্জনক এলাকা</h3>
+        <button class="btn red" onclick="regenSecret()">সব লিংক রিসেট করুন</button>
+      </div>
+    </div>
+    <div id="s-srv" class="hide">
+      <div class="card">
+        <h3><svg class="i" data-i="globe"></svg>পাবলিক URL</h3>
+        <textarea id="pubUrl" rows="4" placeholder="প্রতি লাইনে একটি লিংক"></textarea>
+        <div class="hint" id="autoUrl"></div>
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveSrv()">সেভ করুন</button></div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="db"></svg>Render ইন্টিগ্রেশন (বিনামূল্যে স্থায়ী সেভ)</h3>
+        <div class="box info" id="renderNow"></div>
+        <label>Render API Key</label><input type="password" id="rKey" placeholder="rnd_…" autocomplete="off">
+        <label>Render Service ID</label><input type="text" id="rSvc" placeholder="srv-xxxxxxxx">
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveSrv()">সেভ ও Render-এ পাঠান</button><button class="btn sec" onclick="renderSync()">এখনই সিঙ্ক করুন</button></div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="server"></svg>সার্ভার</h3>
+        <div class="sw"><div class="t"><b>Keep-alive</b></div><label class="tg"><input type="checkbox" id="c_keepalive"><i></i></label></div>
+        <div class="row" style="margin-top:12px"><button class="btn" onclick="saveGen()">সেভ করুন</button><button class="btn red" onclick="restartSrv()">সার্ভার রিস্টার্ট</button></div>
+      </div>
+    </div>
+    <div id="s-bk" class="hide">
+      <div class="card">
+        <h3><svg class="i" data-i="db"></svg>ব্যাকআপ কোড তৈরি</h3>
+        <label>ব্যাকআপ পাসফ্রেজ (কমপক্ষে ৬ অক্ষর)</label>
+        <input type="password" id="bkPass" autocomplete="new-password" placeholder="যেমন: my-secret-phrase-2026">
+        <div class="sw" style="margin-top:8px"><div class="t"><b>সবগুলো টেলিগ্রাম গ্রুপেও কোডটি রাখুন</b></div><label class="tg"><input type="checkbox" id="bkSend" checked><i></i></label></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="bkMake" onclick="makeBackup()">ব্যাকআপ কোড বানান</button></div>
+        <div id="bkOut" class="hide" style="margin-top:14px">
+          <div class="box ok" id="bkMsg"></div>
+          <textarea id="bkCode" rows="5" readonly style="font:12px ui-monospace,Menlo,Consolas,monospace"></textarea>
+          <div class="row" style="margin-top:10px"><button class="btn sm" onclick="copy($('bkCode').value)">কপি</button><button class="btn sec sm" onclick="downloadBk()">.txt ডাউনলোড</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3><svg class="i" data-i="refresh"></svg>ব্যাকআপ থেকে রিস্টোর</h3>
+        <textarea id="rsCode" rows="4" placeholder="AYB2.…" style="font:12px ui-monospace,Menlo,Consolas,monospace"></textarea>
+        <label>পাসফ্রেজ</label><input type="password" id="rsPass" autocomplete="off">
+        <div class="row" style="margin-top:12px"><button class="btn" id="rsBtn" onclick="restoreBk()">রিস্টোর করুন</button></div>
+      </div>
+    </div>
+  </section>
+  <section id="t-api" class="hide">
+    <div class="card">
+      <h3><svg class="i" data-i="key"></svg>API Key সমূহ (যত ইচ্ছা তৈরি ও ডিলিট)</h3>
+      <div id="keysList"></div>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="newKeyName" placeholder="Key-এর নাম (যেমন: My App)" style="flex:1;min-width:160px">
+        <button class="btn" onclick="createKey()">+ নতুন Key তৈরি করুন</button>
+      </div>
+      <div class="sw" style="margin-top:14px"><div class="t"><b>API দিয়ে আপলোড চালু</b></div><label class="tg"><input type="checkbox" id="c_api_upload"><i></i></label></div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" onclick="saveGen()">সেভ</button></div>
+    </div>
+    <div class="card">
+      <h3><svg class="i" data-i="code"></svg>API এন্ডপয়েন্ট ও নমুনা কোড</h3>
+      <div class="grid2" style="margin-bottom:10px">
+        <div><label>কোড নমুনায় কোন Key দেখাবে</label><select id="exKeySel" onchange="renderEx()"></select></div>
+        <div><label>আপলোড এন্ডপয়েন্ট (CORS চালু)</label><div class="lnk" style="margin-top:0"><input type="text" id="apiUp" readonly><button class="btn sec sm" onclick="copy($('apiUp').value)">কপি</button></div></div>
+      </div>
+      <div class="chips" style="margin:0 0 8px">
+        <span class="chip on" data-e="html">HTML ফর্ম</span>
+        <span class="chip" data-e="js">JavaScript (রিজিউমেবল সহ)</span>
+        <span class="chip" data-e="curl">cURL</span>
+        <span class="chip" data-e="py">Python</span>
+      </div>
+      <pre id="ex"></pre>
+      <div class="row"><button class="btn sec sm" onclick="copy($('ex').textContent)">নমুনা কোড কপি করুন</button></div>
+      <div class="hint">প্রতিটি সফল আপলোডের JSON রেসপন্সে দুই ধরনের লিংকই পাবেন:<br><code>"link": "https://…/f/app.apk"</code> এবং <code>"download_link": "https://…/f/app.apk?dl=1"</code></div>
+    </div>
+  </section>
+  <section id="t-logs" class="hide">
+    <div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <b style="flex:1">সার্ভার লগ (সাম্প্রতিক)</b>
+        <button class="btn sec sm" onclick="loadLogs()"><svg class="i" data-i="refresh"></svg>রিফ্রেশ</button>
+        <button class="btn red sm" onclick="clearLogs()"><svg class="i" data-i="trash"></svg>মুছুন</button>
+      </div>
+      <div class="logs" id="logbox"></div>
+    </div>
+  </section>
+</div>
+</div>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const human = n => { n = +n || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) {
+    n /= 1024;
+    i++;
+} return (i ? n.toFixed(2) : n) + ' ' + u[i]; };
+const dur = s => { s = +s || 0; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}দিন ${h}ঘ` : h ? `${h}ঘ ${m}মি` : `${m}মি`; };
+const IC = {
+    cloud: '<path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.35 8.5 4.5 4.5 0 0 0 7 19z"/>',
+    home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>', upload: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    code: '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>', list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+    rocket: '<path d="M5 15c-1.5 1.3-2 5-2 5s3.7-.5 5-2"/><path d="M12 15l-3-3a22 22 0 0 1 2-4 12 12 0 0 1 11-5c0 3-1 8-5 11a22 22 0 0 1-4 2z"/><circle cx="15" cy="9" r="1"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+    db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L21 2"/><path d="M17 6l3 3"/>', lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/>',
+    server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+    warn: '<path d="M10.3 3.9L2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+    refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12A9 9 0 0 1 18.5 5.8L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+    dl: '<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/>',
+    ext: '<path d="M14 3h7v7"/><path d="M21 3l-9 9"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
+    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>',
+    image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/>',
+    video: '<rect x="2" y="5" width="14" height="14" rx="2"/><path d="M16 10l6-3v10l-6-3"/>',
+    audio: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>'
+};
+const ico = n => `<svg class="i" viewBox="0 0 24 24">${IC[n] || ''}</svg>`;
+document.querySelectorAll('svg.i[data-i]').forEach(s => { s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = IC[s.dataset.i] || ''; });
+function toast(m, bad) { const t = $('toast'); t.textContent = m; t.className = 'show' + (bad ? ' bad' : ''); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200); }
+async function copy(s) { try {
+    await navigator.clipboard.writeText(s);
+}
+catch (_) {
+    const i = document.createElement('input');
+    i.value = s;
+    document.body.appendChild(i);
+    i.select();
+    document.execCommand('copy');
+    i.remove();
+} toast('কপি হয়েছে'); }
+async function api(path, method, body) {
+    try {
+        const r = await fetch(path, { method: method || 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+        if (r.status === 401) {
+            location.reload();
+            return { ok: false, error: 'লগইন দরকার' };
+        }
+        const d = await r.json().catch(() => null);
+        if (d && typeof d === 'object')
+            return d;
+        return { ok: false, error: 'সার্ভার ত্রুটি (' + r.status + ')' };
+    }
+    catch (_) {
+        return { ok: false, error: 'সার্ভারের সাথে সংযোগ হয়নি' };
+    }
+}
+async function logout() { await api('/api/logout', 'POST'); location.reload(); }
+async function logoutAll() { if (!confirm('সব ডিভাইসের লগইন বাতিল হবে। চালিয়ে যাবেন?'))
+    return; await api('/api/logout-all', 'POST'); location.reload(); }
+const TITLES = { dash: 'ড্যাশবোর্ড', up: 'আপলোড', files: 'ফাইল', set: 'সেটিংস', api: 'API', logs: 'লগ' };
+function go(t, sub) {
+    document.querySelectorAll('.nb').forEach(x => x.classList.toggle('on', x.dataset.t === t));
+    Object.keys(TITLES).forEach(k => $('t-' + k).classList.toggle('hide', k !== t));
+    $('title').textContent = TITLES[t];
+    if (sub)
+        subTab(sub);
+    if (t === 'files' && !$('list').children.length)
+        loadFiles(true);
+    if (t === 'files' || t === 'dash')
+        loadStats();
+    if (t === 'logs')
+        loadLogs();
+    try {
+        location.hash = t;
+    }
+    catch (_) { }
+}
+document.querySelectorAll('.nb').forEach(b => b.onclick = () => go(b.dataset.t));
+function subTab(s) {
+    document.querySelectorAll('#subnav .chip').forEach(x => x.classList.toggle('on', x.dataset.s === s));
+    ['tg', 'gen', 'sec', 'srv', 'bk'].forEach(k => $('s-' + k).classList.toggle('hide', k !== s));
+}
+document.querySelectorAll('#subnav .chip').forEach(c => c.onclick = () => subTab(c.dataset.s));
+let ST = {}, formFilled = false, statsAt = 0;
+const CFG_IDS = ['max_size_mb', 'chunk_size_mb', 'concurrency', 'blocked_ext', 'cache_seconds', 'session_days'];
+const CFG_BOOLS = ['caption', 'html_sandbox', 'api_upload', 'keepalive'];
+async function loadStatus() {
+    const s = await api('/api/status');
+    if (!s.ok)
+        return;
+    ST = s;
+    const b = $('badge');
+    b.className = 'badge ' + (s.connected ? 'ok' : 'bad');
+    b.lastChild.textContent = s.connected ? `${s.online_bots}/${s.total_bots} বট · ${s.groups.length} গ্রুপ` : 'অফলাইন';
+    $('ver').textContent = `v${s.version} · Python ${s.python}\nআপটাইম: ${dur(s.uptime)}`;
+    let h = '';
+    if (s.error)
+        h += `<div class="box err">${esc(s.error)}</div>`;
+    if (!s.persist.render && s.persist.on_render)
+        h += `<div class="box warn">Render API Key নেই — রিস্টার্টে মূল সেটিংস হারাতে পারে। <a href="#" onclick="go('set','srv');return false">সেটিংস → সার্ভার</a> থেকে দিন (বিনামূল্যে)।</div>`;
+    $('banner').innerHTML = h;
+    const done = [true, s.has_api, s.total_bots > 0, s.groups.length > 0, s.connected];
+    $('setupCard').classList.toggle('hide', s.connected);
+    $('steps').innerHTML = ['অ্যাডমিন পাসওয়ার্ড তৈরি', 'API ID ও API Hash দিন', 'অন্তত ১টি বট টোকেন যোগ করুন', 'অন্তত ১টি গ্রুপ আইডি যোগ করুন', 'কানেক্ট হয়েছে']
+        .map((t, i) => `<li class="${done[i] ? 'done' : ''}">${t}</li>`).join('');
+    $('cUp').textContent = s.counters.uploads + ' · ' + human(s.counters.upload_bytes);
+    $('cDown').textContent = s.counters.downloads + ' · ' + human(s.counters.download_bytes);
+    $('maxLbl').textContent = human((s.cfg.max_size_mb || 10240) * 1048576);
+    $('chunkLbl').textContent = (s.cfg.chunk_size_mb || 50) + ' MB';
+    $('botsList').innerHTML = s.bots.length ? s.bots.map(bt => `<div class="item-row"><div class="info"><b>${bt.username ? '@' + esc(bt.username) : 'Bot #' + (bt.idx + 1)} ${bt.online ? '<span style="color:var(--ok);font-size:12px">● অনলাইন</span>' : '<span style="color:var(--bad);font-size:12px">● অফলাইন</span>'}</b><small>${esc(bt.masked)}${bt.error ? ' — ' + esc(bt.error) : ''}</small></div><button class="btn red sm" onclick="delBot(${bt.idx})">ডিলিট</button></div>`).join('') : '<div class="hint">এখনো কোনো বট যোগ করা হয়নি।</div>';
+    $('groupsList').innerHTML = s.groups.length ? s.groups.map((g, idx) => `<div class="item-row"><div class="info"><b>${esc(g.title || 'গ্রুপ')} ${idx === 0 ? '<span style="color:var(--acc);font-size:12px">(প্রাইমারি)</span>' : ''}</b><small>${esc(g.id)}</small></div><button class="btn red sm" onclick="delGroup('${esc(g.id)}')">ডিলিট</button></div>`).join('') : '<div class="hint">এখনো কোনো গ্রুপ যোগ করা হয়নি।</div>';
+    const keys = s.api_keys || [];
+    $('keysList').innerHTML = keys.length ? keys.map(k => `<div class="item-row"><div class="info"><b>${esc(k.name)}</b><small>${esc(k.key)}</small></div><button class="btn sec sm" onclick="copy('${esc(k.key)}')">কপি</button><button class="btn red sm" onclick="delKey('${esc(k.id)}')">ডিলিট</button></div>`).join('') : '<div class="hint">কোনো API Key নেই — নিচ থেকে নতুন তৈরি করুন।</div>';
+    const prevSel = $('exKeySel').value;
+    $('exKeySel').innerHTML = keys.length ? keys.map(k => `<option value="${esc(k.key)}">${esc(k.name)} (${esc(k.key.slice(0, 10))}…)</option>`).join('') : '<option value="YOUR_API_KEY">কোনো Key নেই</option>';
+    if (prevSel && [...$('exKeySel').options].some(o => o.value === prevSel))
+        $('exKeySel').value = prevSel;
+    const p = s.persist;
+    $('persist').innerHTML =
+        (p.render ? `<div class="box ok">Render API সংযুক্ত — সব মান Render Environment-এ স্থায়ীভাবে সেভ হচ্ছে।${p.sync_msg ? '<br><small>' + esc(p.sync_msg) + '</small>' : ''}</div>`
+            : `<div class="box warn">Render API Key নেই — তবে সব সেটিংস, বট, গ্রুপ ও API Key সবগুলো টেলিগ্রাম গ্রুপের পিন করা এনক্রিপ্টেড মেসেজে সেভ আছে।</div>`) +
+            (!p.file_ok ? `<div class="box warn">লোকাল ডিস্ক রাইট করা যাচ্ছে না (ডাটা শুধু টেলিগ্রাম/Render-এ সেভ থাকবে)।</div>` : '') +
+            `<div class="hint">নতুন সার্ভার বা হোস্টিং-এ গেলে শুধু <b>ব্যাকআপ কোড</b> অথবা যেকোনো <b>১টি বট ও ১টি গ্রুপ</b> দিলেই পুরো সিস্টেম ফিরে আসবে।</div>`;
+    $('envPwNote').classList.toggle('hide', !p.env_password);
+    if (!formFilled) {
+        CFG_IDS.forEach(k => { const e = $('c_' + k); if (e)
+            e.value = s.cfg[k]; });
+        CFG_BOOLS.forEach(k => { const e = $('c_' + k); if (e)
+            e.checked = !!s.cfg[k]; });
+        $('apiId').placeholder = s.api_id || 'যেমন 1234567';
+        $('apiHash').placeholder = s.api_hash || '৩২ অক্ষরের হেক্স কোড';
+        $('pubUrl').value = s.public_url || '';
+        $('rSvc').value = s.render_service || '';
+        formFilled = true;
+    }
+    $('autoUrl').textContent = s.auto_url ? 'অটো-ডিটেক্টেড: ' + s.auto_url : 'বর্তমান লিংকের ভিত্তি: ' + s.base_url;
+    $('renderNow').textContent = p.render ? 'কী সেট আছে: ' + (s.render_key || '✓') : 'Render API Key এখনো সেট করা নেই।';
+    $('apiUp').value = (s.base_url || location.origin) + '/upload';
+    renderEx();
+}
+let exTab = 'html';
+function renderEx() {
+    const u = ST.base_url || location.origin, k = $('exKeySel').value || 'YOUR_API_KEY';
+    const ex = {
+        html: `\n<input type="file" id="f" multiple>\n<button onclick="up()">আপলোড</button>\n<pre id="out"></pre>\n\n<script>\nasync function up() {\n  const fd = new FormData();\n  for (const f of document.getElementById("f").files) fd.append("file", f);\n  const r = await fetch("${u}/upload?key=${k}", {method: "POST", body: fd});\n  const d = await r.json();\n  document.getElementById("out").textContent = d.files.map(x =>\n    x.ok ? "ভিউ: " + x.link + "\\nডাউনলোড: " + x.download_link : "ত্রুটি: " + x.error\n  ).join("\\n\\n");\n}\n<\/script>`,
+        js: `// ১) সাধারণ আপলোড (ছোট/মাঝারি ফাইল)\nconst file = document.querySelector("input[type=file]").files[0];\nconst r = await fetch("${u}/upload", {\n  method: "PUT",\n  headers: {"X-API-Key": "${k}", "X-Filename": encodeURIComponent(file.name)},\n  body: file\n});\nconst res = await r.json();\nconsole.log("Stream/View:", res.link);\nconsole.log("Download:", res.download_link);\n\n// ২) বড় ফাইলের জন্য রিজিউমেবল আপলোড (নেট কাটলেও শেষ অংশ থেকে চালু)\nconst init = await fetch("${u}/upload/init?key=${k}", {\n  method: "POST", headers: {"Content-Type": "application/json"},\n  body: JSON.stringify({name: file.name, size: file.size, mime: file.type})\n}).then(r => r.json());\nconst receipts = [];\nfor (let i = 0; i < init.total_parts; i++) {\n  const blob = file.slice(i * init.chunk_size, (i + 1) * init.chunk_size);\n  const c = await fetch(\`${u}/upload/chunk?id=\${init.upload_id}&part=\${i}&key=${k}\`, {\n    method: "PUT",\n    headers: {"X-Filename": encodeURIComponent(file.name), "X-Total-Parts": String(init.total_parts)},\n    body: blob\n  }).then(r => r.json());\n  receipts.push(c.receipt);\n}\nconst done = await fetch("${u}/upload/complete?key=${k}", {\n  method: "POST", headers: {"Content-Type": "application/json"},\n  body: JSON.stringify({upload_id: init.upload_id, name: file.name, size: file.size, mime: file.type, parts: receipts})\n}).then(r => r.json());\nconsole.log(done.link, done.download_link);`,
+        curl: `# একটি ফাইল আপলোড\ncurl -X PUT "${u}/upload" \\\n  -H "X-API-Key: ${k}" \\\n  -H "X-Filename: app.apk" \\\n  --data-binary @app.apk\n\n# শুধু ভিউ লিংক টেক্সট হিসেবে\ncurl -X POST "${u}/upload?key=${k}&format=text" -F "file=@app.apk"\n\n# শুধু ?dl=1 ডাউনলোড লিংক টেক্সট হিসেবে\ncurl -X POST "${u}/upload?key=${k}&format=text&dl=1" -F "file=@app.apk"\n\n# তালিকা ও ডিলিট\ncurl "${u}/list?limit=30" -H "X-API-Key: ${k}"\ncurl -X DELETE "${u}/delete/123" -H "X-API-Key: ${k}"`,
+        py: `import requests\n\nu = "${u}"\nh = {"X-API-Key": "${k}"}\n\nwith open("app.apk", "rb") as f:\n    r = requests.put(u + "/upload", headers={**h, "X-Filename": "app.apk"}, data=f).json()\nprint("View:", r["link"])\nprint("Download:", r["download_link"])`
+    };
+    $('ex').textContent = ex[exTab];
+}
+document.querySelectorAll('[data-e]').forEach(c => c.onclick = () => { exTab = c.dataset.e; document.querySelectorAll('[data-e]').forEach(x => x.classList.toggle('on', x === c)); renderEx(); });
+setInterval(loadStatus, 30000);
+async function runDiag() {
+    $('checks').innerHTML = '<div class="hint">পরীক্ষা চলছে…</div>';
+    const d = await api('/api/diagnose');
+    if (!d.ok) {
+        $('checks').innerHTML = '';
+        return toast(d.error || 'ব্যর্থ', true);
+    }
+    $('checks').innerHTML = d.checks.map(c => `<div class="ck"><span class="d ${c.ok ? 'y' : 'n'}">${c.ok ? '✓' : '✕'}</span><div>${esc(c.name)}<small>${esc(c.detail)}</small></div></div>`).join('');
+}
+runDiag();
+loadStats();
+const drop = $('drop'), pick = $('pick'), pickImg = $('pickImg');
+drop.onclick = () => pick.click();
+pick.onchange = () => { addFiles(pick.files); pick.value = ''; };
+pickImg.onchange = () => { addFiles(pickImg.files); pickImg.value = ''; };
+['dragover', 'dragenter'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', ev => addFiles(ev.dataTransfer.files));
+document.addEventListener('paste', e => {
+    if ($('t-up').classList.contains('hide') || /INPUT|TEXTAREA/.test((e.target || {}).tagName || ''))
+        return;
+    const fs = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (fs.length) {
+        e.preventDefault();
+        addFiles(fs);
+    }
+});
+const T = [];
+let active = 0;
+const PAR = () => Math.max(1, Math.min(+((ST.cfg || {}).concurrency) || 3, 5));
+const CHUNK_LIM = () => (+((ST.cfg || {}).chunk_size_mb) || 50) * 1048576;
+const MAX_BYTES = () => (+((ST.cfg || {}).max_size_mb) || 10240) * 1048576;
+const fSig = f => `ay_res_${f.name}_${f.size}_${f.lastModified}`;
+const waitOnline = () => navigator.onLine ? Promise.resolve() : new Promise(r => window.addEventListener('online', r, { once: true }));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function addFiles(fl) {
+    for (const f of fl) {
+        const el = document.createElement('div');
+        el.className = 'up';
+        const isBig = f.size > CHUNK_LIM();
+        el.innerHTML = `<div class="nm"><span>${esc(f.name)} <span class="hint">(${human(f.size)})</span></span>${isBig ? '<button class="btn sec sm pauseBtn">বিরতি</button>' : ''}</div><div class="bar"><i></i></div><div class="st hint">অপেক্ষায়…</div>`;
+        $('queue').prepend(el);
+        const it = { f, el, state: 'wait', paused: false, runId: 0, link: '', dl: '', xhr: null };
+        if (f.size === 0 || f.size > MAX_BYTES()) {
+            it.state = 'err';
+            const bar = el.querySelector('i'), st = el.querySelector('.st'), pb = el.querySelector('.pauseBtn');
+            if (pb)
+                pb.remove();
+            bar.style.background = 'var(--bad)';
+            st.style.color = 'var(--bad)';
+            st.textContent = f.size === 0 ? '✕ ফাইল খালি (0 B)' : `✕ সর্বোচ্চ ${ST.cfg.max_size_mb || 10240} MB অনুমোদিত`;
+            T.push(it);
+            continue;
+        }
+        const pb = el.querySelector('.pauseBtn');
+        if (pb)
+            pb.onclick = () => {
+                it.paused = !it.paused;
+                it.runId++;
+                pb.textContent = it.paused ? 'চালু করুন' : 'বিরতি';
+                if (it.paused) {
+                    it.state = 'pause';
+                    if (it.xhr)
+                        it.xhr.abort();
+                    el.querySelector('.st').textContent = 'বিরতিতে আছে (প্রগতি সেভ করা হয়েছে)';
+                    summary();
+                }
+                else {
+                    it.state = 'wait';
+                    el.querySelector('.st').textContent = 'আবার চালু হচ্ছে…';
+                    summary();
+                    pump();
+                }
+            };
+        T.push(it);
+    }
+    summary();
+    pump();
+}
+function pump() {
+    while (active < PAR()) {
+        const it = T.find(x => x.state === 'wait');
+        if (!it)
+            break;
+        it.state = 'run';
+        active++;
+        const fn = it.f.size > CHUNK_LIM() ? upResumable(it) : upSmall(it);
+        fn.then(() => {
+            active--;
+            summary();
+            pump();
+            if (!active && !T.some(x => x.state === 'wait')) {
+                $('list').innerHTML = '';
+                statsAt = 0;
+                loadStatus();
+            }
+        });
+    }
+}
+function summary() {
+    const n = T.length, ok = T.filter(x => x.state === 'ok').length, er = T.filter(x => x.state === 'err').length, busy = T.some(x => x.state === 'run' || x.state === 'wait');
+    $('sum').classList.toggle('hide', !n);
+    $('sumBar').classList.toggle('hide', !n);
+    $('sum').textContent = `${ok}/${n} সম্পন্ন` + (er ? ` · ${er}টি ব্যর্থ` : '') + (busy ? ' · চলছে…' : '');
+    $('sumBar').firstElementChild.style.width = n ? Math.round((ok + er) / n * 100) + '%' : '0';
+    $('copyAll').classList.toggle('hide', !ok);
+    $('copyAllDl').classList.toggle('hide', !ok);
+    $('retryAll').classList.toggle('hide', !er);
+    $('clearDone').classList.toggle('hide', !n || busy);
+}
+function copyAllLinks(isDl) { const l = T.filter(x => x.state === 'ok').map(x => isDl ? x.dl : x.link); if (l.length)
+    copy(l.join('\n')); }
+function retryFailed() {
+    T.filter(x => x.state === 'err' && x.f.size > 0 && x.f.size <= MAX_BYTES()).forEach(it => {
+        it.state = 'wait';
+        it.el.querySelector('i').style.background = 'var(--acc)';
+        it.el.querySelector('.st').textContent = 'অপেক্ষায়…';
+        it.el.querySelector('.st').style.color = '';
+    });
+    summary();
+    pump();
+}
+function clearDone() { for (let i = T.length - 1; i >= 0; i--)
+    if (T[i].state === 'ok' || T[i].state === 'err') {
+        T[i].el.remove();
+        T.splice(i, 1);
+    } summary(); }
+function showLinks(it, d) {
+    it.state = 'ok';
+    it.link = d.link;
+    it.dl = d.download_link;
+    const el = it.el, bar = el.querySelector('i'), st = el.querySelector('.st');
+    bar.style.width = '100%';
+    bar.style.background = 'var(--ok)';
+    st.textContent = 'সম্পন্ন' + (d.chunks > 1 ? ` (${d.chunks}টি অংশ · ${d.groups}টি গ্রুপ)` : ` (${d.groups}টি গ্রুপ)`);
+    st.style.color = '';
+    const pb = el.querySelector('.pauseBtn');
+    if (pb)
+        pb.remove();
+    const box = document.createElement('div');
+    box.innerHTML =
+        `<div class="lnk"><input type="text" readonly value="${esc(d.link)}"><button class="btn sm c1">ভিউ কপি</button><a class="btn sec sm" target="_blank" rel="noopener" href="${esc(d.link)}">খুলুন</a></div>` +
+            `<div class="lnk"><input type="text" readonly value="${esc(d.download_link)}"><button class="btn sec sm c2">ডাউনলোড কপি</button></div>`;
+    box.querySelector('.c1').onclick = () => copy(d.link);
+    box.querySelector('.c2').onclick = () => copy(d.download_link);
+    el.appendChild(box);
+}
+function upSmall(it) {
+    const { f, el } = it;
+    return new Promise(res => {
+        const bar = el.querySelector('i'), st = el.querySelector('.st'), x = new XMLHttpRequest(), t0 = Date.now();
+        it.xhr = x;
+        x.open('PUT', '/api/upload');
+        x.setRequestHeader('X-Filename', encodeURIComponent(f.name));
+        if (f.type)
+            x.setRequestHeader('X-Mime', f.type);
+        x.upload.onprogress = e => { if (e.lengthComputable) {
+            const p = Math.round(e.loaded / e.total * 100);
+            bar.style.width = p + '%';
+            st.textContent = p + '% · ' + human(e.loaded / ((Date.now() - t0) / 1000 || 1)) + '/s';
+        } };
+        x.upload.onload = () => { st.textContent = 'টেলিগ্রাম গ্রুপে সেভ হচ্ছে…'; };
+        x.onload = () => {
+            let d = {};
+            try {
+                d = JSON.parse(x.responseText);
+            }
+            catch (_) { }
+            if (x.status === 401) {
+                location.reload();
+                return res();
+            }
+            if (d.ok)
+                showLinks(it, d);
+            else {
+                it.state = 'err';
+                bar.style.background = 'var(--bad)';
+                st.textContent = '✕ ' + (d.error || 'ব্যর্থ (' + x.status + ')');
+                st.style.color = 'var(--bad)';
+            }
+            res();
+        };
+        x.onerror = () => { it.state = 'err'; bar.style.background = 'var(--bad)'; st.textContent = '✕ নেটওয়ার্ক সমস্যা'; st.style.color = 'var(--bad)'; res(); };
+        x.onabort = () => res();
+        x.send(f);
+    });
+}
+function sendChunkXhr(it, uid, idx, totalParts, blob, onProg) {
+    return new Promise((res, rej) => {
+        const x = new XMLHttpRequest();
+        it.xhr = x;
+        x.open('PUT', `/api/upload/chunk?id=${encodeURIComponent(uid)}&part=${idx}`);
+        x.setRequestHeader('X-Filename', encodeURIComponent(it.f.name));
+        x.setRequestHeader('X-Total-Parts', String(totalParts));
+        x.upload.onprogress = e => { if (e.lengthComputable)
+            onProg(e.loaded); };
+        x.onload = () => {
+            if (x.status === 401) {
+                location.reload();
+                return rej(new Error('auth'));
+            }
+            let d = {};
+            try {
+                d = JSON.parse(x.responseText);
+            }
+            catch (_) { }
+            if (d.ok)
+                res(d.receipt);
+            else
+                rej(Object.assign(new Error(d.error || 'HTTP ' + x.status), { status: x.status }));
+        };
+        x.onerror = () => rej(Object.assign(new Error('নেটওয়ার্ক বিচ্ছিন্ন'), { net: true }));
+        x.onabort = () => rej(Object.assign(new Error('aborted'), { aborted: true }));
+        x.send(blob);
+    });
+}
+async function upResumable(it) {
+    const rid = ++it.runId;
+    const { f, el } = it, bar = el.querySelector('i'), st = el.querySelector('.st'), key = fSig(f);
+    let sess = null;
+    try {
+        sess = JSON.parse(localStorage.getItem(key) || 'null');
+    }
+    catch (_) { }
+    if (!sess || !sess.upload_id || !Array.isArray(sess.parts)) {
+        st.textContent = 'রিজিউমেবল সেশন তৈরি হচ্ছে…';
+        const r = await api('/api/upload/init', 'POST', { name: f.name, size: f.size, mime: f.type || '' });
+        if (it.paused || it.runId !== rid)
+            return;
+        if (!r.ok) {
+            it.state = 'err';
+            bar.style.background = 'var(--bad)';
+            st.textContent = '✕ ' + (r.error || 'শুরু করা যায়নি');
+            st.style.color = 'var(--bad)';
+            return;
+        }
+        sess = { upload_id: r.upload_id, chunk_size: r.chunk_size, total_parts: r.total_parts, parts: new Array(r.total_parts).fill('') };
+        try {
+            localStorage.setItem(key, JSON.stringify(sess));
+        }
+        catch (_) { }
+    }
+    const cs = sess.chunk_size, tp = sess.total_parts;
+    let uploadedBytes = 0;
+    for (let i = 0; i < tp; i++)
+        if (sess.parts[i])
+            uploadedBytes += Math.min(cs, f.size - i * cs);
+    for (let i = 0; i < tp; i++) {
+        if (it.paused || it.runId !== rid)
+            return;
+        if (sess.parts[i]) {
+            bar.style.width = Math.round(uploadedBytes / f.size * 100) + '%';
+            continue;
+        }
+        const start = i * cs, end = Math.min(f.size, start + cs), blob = f.slice(start, end);
+        let donePart = false;
+        for (let retry = 0; retry < 6; retry++) {
+            if (it.paused || it.runId !== rid)
+                return;
+            if (!navigator.onLine) {
+                st.textContent = 'ইন্টারনেট নেই — সংযোগ ফিরলে স্বয়ংক্রিয় রিজিউম হবে…';
+                await waitOnline();
+                if (it.paused || it.runId !== rid)
+                    return;
+            }
+            const t0 = Date.now();
+            try {
+                const receipt = await sendChunkXhr(it, sess.upload_id, i, tp, blob, loaded => {
+                    const cur = uploadedBytes + loaded;
+                    const pct = Math.min(99, Math.round(cur / f.size * 100));
+                    bar.style.width = pct + '%';
+                    st.textContent = `${pct}% (${human(cur)} / ${human(f.size)}) · অংশ ${i + 1}/${tp} · ${human(loaded / ((Date.now() - t0) / 1000 || 1))}/s`;
+                });
+                if (it.paused || it.runId !== rid)
+                    return;
+                sess.parts[i] = receipt;
+                uploadedBytes += (end - start);
+                try {
+                    localStorage.setItem(key, JSON.stringify(sess));
+                }
+                catch (_) { }
+                bar.style.width = Math.round(uploadedBytes / f.size * 100) + '%';
+                donePart = true;
+                break;
+            }
+            catch (e) {
+                if (e.aborted || it.paused || it.runId !== rid)
+                    return;
+                if (e.status && e.status >= 400 && e.status < 500 && e.status !== 429) {
+                    it.state = 'err';
+                    bar.style.background = 'var(--bad)';
+                    st.textContent = '✕ ' + e.message;
+                    st.style.color = 'var(--bad)';
+                    return;
+                }
+                st.textContent = `অংশ ${i + 1}/${tp} আবার চেষ্টা হচ্ছে (${retry + 1}/6)…`;
+                await sleep(2500 * (retry + 1));
+            }
+        }
+        if (!donePart) {
+            it.state = 'err';
+            bar.style.background = 'var(--bad)';
+            st.textContent = `✕ অংশ ${i + 1}/${tp}-এ নেট সমস্যা — 'ব্যর্থগুলো আবার' চাপলে এখান থেকেই রিজিউম হবে`;
+            st.style.color = 'var(--bad)';
+            return;
+        }
+    }
+    if (it.paused || it.runId !== rid)
+        return;
+    st.textContent = 'সব অংশ জোড়া দিয়ে লিংক তৈরি হচ্ছে…';
+    const fin = await api('/api/upload/complete', 'POST', {
+        upload_id: sess.upload_id, name: f.name, size: f.size, mime: f.type || '', parts: sess.parts
+    });
+    if (it.paused || it.runId !== rid)
+        return;
+    if (fin.ok) {
+        try {
+            localStorage.removeItem(key);
+        }
+        catch (_) { }
+        showLinks(it, fin);
+    }
+    else {
+        if (Array.isArray(fin.missing) && fin.missing.length) {
+            fin.missing.forEach(idx => { if (idx >= 0 && idx < sess.parts.length)
+                sess.parts[idx] = ''; });
+            try {
+                localStorage.setItem(key, JSON.stringify(sess));
+            }
+            catch (_) { }
+        }
+        else if (/অংশ পাওয়া যায়নি/.test(fin.error || '')) {
+            try {
+                localStorage.removeItem(key);
+            }
+            catch (_) { }
+        }
+        it.state = 'err';
+        bar.style.background = 'var(--bad)';
+        st.textContent = '✕ ' + (fin.error || 'সম্পন্ন করা যায়নি');
+        st.style.color = 'var(--bad)';
+    }
+}
+let nextId = 0, all = [], kind = '';
+async function loadFiles(reset) {
+    if (reset) {
+        nextId = 0;
+        all = [];
+        $('list').innerHTML = '';
+    }
+    const d = await api('/api/files?limit=30&before=' + nextId);
+    if (!d.ok) {
+        toast(d.error || 'ফাইল আনা যায়নি', true);
+        return;
+    }
+    all = all.concat(d.items);
+    nextId = d.next;
+    $('more').classList.toggle('hide', !d.next);
+    render();
+}
+function render() {
+    const q = $('q').value.trim().toLowerCase();
+    $('list').innerHTML = '';
+    all.filter(i => (!q || i.name.toLowerCase().includes(q)) && (!kind || i.kind === kind)).forEach(i => {
+        const e = document.createElement('div');
+        e.className = 'file';
+        const th = i.kind === 'image' ? `<img loading="lazy" alt="" src="${esc(local(i.link))}">` : ico(i.kind);
+        e.innerHTML = `<div class="th">${th}</div><div class="fi"><div class="n">${esc(i.name)}</div><div class="m">${human(i.size)}${i.chunked ? ` · ${i.chunks} অংশ` : ''} · ${i.date ? new Date(i.date).toLocaleString('bn-BD') : ''}</div></div><div class="acts"><button class="btn sec sm" data-a="c" title="ভিউ লিংক কপি">${ico('link')}</button><button class="btn sec sm" data-a="dl" title="ডিরেক্ট ডাউনলোড (?dl=1) কপি">${ico('dl')}</button><a class="btn sec sm" target="_blank" rel="noopener" href="${esc(i.link)}" title="খুলুন">${ico('ext')}</a><button class="btn red sm" data-a="d" title="ডিলিট">${ico('trash')}</button></div>`;
+        e.querySelector('[data-a=c]').onclick = () => copy(i.link);
+        e.querySelector('[data-a=dl]').onclick = () => copy(i.download_link);
+        e.querySelector('[data-a=d]').onclick = async () => {
+            if (!confirm('"' + i.name + '" মুছবেন? টেলিগ্রাম গ্রুপ থেকেও ডিলিট হবে এবং লিংক অচল হবে।'))
+                return;
+            const r = await api('/api/files/' + i.id, 'DELETE');
+            if (r.ok) {
+                all = all.filter(x => x.id !== i.id);
+                render();
+                loadStats(true);
+                toast('ডিলিট হয়েছে');
+            }
+            else
+                toast(r.error || 'ব্যর্থ', true);
+        };
+        $('list').appendChild(e);
+    });
+    if (!$('list').children.length)
+        $('list').innerHTML = '<div class="hint" style="padding:18px 0">কোনো ফাইল নেই</div>';
+}
+$('q').oninput = render;
+document.querySelectorAll('#chips .chip').forEach(c => c.onclick = () => { kind = c.dataset.k; document.querySelectorAll('#chips .chip').forEach(x => x.classList.toggle('on', x === c)); render(); });
+async function loadStats(force) {
+    if (!force && Date.now() - statsAt < 30000)
+        return;
+    statsAt = Date.now();
+    const s = await api('/api/stats');
+    if (s.ok) {
+        $('sCount').textContent = s.count + (s.partial ? '+' : '');
+        $('sSize').textContent = s.size_h + (s.partial ? '+' : '');
+    }
+}
+async function saveApiCreds() {
+    const api_id = $('apiId').value.trim(), api_hash = $('apiHash').value.trim();
+    if (!api_id && !api_hash)
+        return toast('API ID অথবা Hash দিন', true);
+    const r = await api('/api/settings/telegram', 'POST', { api_id, api_hash });
+    if (r.ok) {
+        $('apiId').value = $('apiHash').value = '';
+        toast('সংরক্ষণ হয়েছে');
+        formFilled = false;
+        await loadStatus();
+        runDiag();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function addBot() {
+    const tok = $('newBot').value.trim();
+    if (!tok)
+        return toast('বট টোকেন দিন', true);
+    toast('বট যুক্ত হচ্ছে…');
+    const r = await api('/api/settings/telegram', 'POST', { add_bot: tok });
+    if (r.ok) {
+        $('newBot').value = '';
+        toast('বট যুক্ত হয়েছে');
+        formFilled = false;
+        await loadStatus();
+        runDiag();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function delBot(idx) {
+    if (!confirm('এই বটটি তালিকা থেকে বাদ দেবেন?'))
+        return;
+    const r = await api('/api/settings/telegram', 'POST', { remove_bot_idx: idx });
+    if (r.ok) {
+        toast('বট বাদ দেওয়া হয়েছে');
+        formFilled = false;
+        await loadStatus();
+        runDiag();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function addGroup() {
+    const gid = $('newGroup').value.trim();
+    if (!gid)
+        return toast('গ্রুপ আইডি দিন', true);
+    toast('গ্রুপ যুক্ত হচ্ছে…');
+    const r = await api('/api/settings/telegram', 'POST', { add_group: gid });
+    if (r.ok) {
+        $('newGroup').value = '';
+        toast('গ্রুপ যুক্ত হয়েছে');
+        formFilled = false;
+        await loadStatus();
+        runDiag();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function delGroup(gid) {
+    if (!confirm('এই গ্রুপটি বাদ দেবেন?'))
+        return;
+    const r = await api('/api/settings/telegram', 'POST', { remove_group: gid });
+    if (r.ok) {
+        toast('গ্রুপ বাদ দেওয়া হয়েছে');
+        formFilled = false;
+        await loadStatus();
+        runDiag();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function reconnect() { toast('কানেক্ট হচ্ছে…'); const r = await api('/api/reconnect', 'POST'); toast(r.ok ? 'কানেক্টেড' : (r.error || 'ব্যর্থ'), !r.ok); await loadStatus(); runDiag(); }
+async function createKey() {
+    const name = $('newKeyName').value.trim();
+    const r = await api('/api/keys', 'POST', { name });
+    if (r.ok) {
+        $('newKeyName').value = '';
+        toast('নতুন API Key তৈরি হয়েছে');
+        await loadStatus();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function delKey(kid) {
+    if (!confirm('এই API Key ডিলিট করলে যে অ্যাপে এটি ব্যবহার হচ্ছে সেখানে আপলোড বন্ধ হবে। নিশ্চিত?'))
+        return;
+    const r = await api('/api/keys/' + encodeURIComponent(kid), 'DELETE');
+    if (r.ok) {
+        toast('Key ডিলিট হয়েছে');
+        await loadStatus();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function savePw() {
+    const r = await api('/api/settings/password', 'POST', { current: $('pwOld').value, new: $('pwNew').value });
+    if (r.ok) {
+        $('pwOld').value = $('pwNew').value = '';
+        toast('পাসওয়ার্ড বদলেছে');
+        loadStatus();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function saveGen() {
+    const body = {};
+    CFG_IDS.forEach(k => { const e = $('c_' + k); if (e && !e.closest('.hide'))
+        body[k] = e.type === 'number' ? +e.value : e.value; });
+    CFG_BOOLS.forEach(k => { const e = $('c_' + k); if (e && !e.closest('.hide'))
+        body[k] = e.checked; });
+    const r = await api('/api/settings/general', 'POST', body);
+    toast(r.ok ? 'সেভ হয়েছে' : (r.error || 'ব্যর্থ'), !r.ok);
+    if (r.ok) {
+        if (body.accent)
+            document.documentElement.style.setProperty('--acc', body.accent);
+        if (body.site_name) {
+            document.title = body.site_name + ' — অ্যাডমিন';
+            const bs = document.querySelector('.brand span');
+            if (bs)
+                bs.textContent = body.site_name;
+        }
+        formFilled = false;
+        loadStatus();
+    }
+}
+async function regenSecret() {
+    if (!confirm('সব আগের লিংক অচল হবে। নিশ্চিত?'))
+        return;
+    const r = await api('/api/settings/regen-link-secret', 'POST');
+    toast(r.ok ? 'লিংক রিসেট হয়েছে' : (r.error || 'ব্যর্থ'), !r.ok);
+    $('list').innerHTML = '';
+}
+async function saveSrv() {
+    const body = { public_url: $('pubUrl').value };
+    if ($('rKey').value)
+        body.render_key = $('rKey').value;
+    if ($('rSvc').value)
+        body.render_service = $('rSvc').value;
+    const r = await api('/api/settings/server', 'POST', body);
+    if (r.ok) {
+        $('rKey').value = '';
+        toast(r.sync_msg || 'সেভ হয়েছে');
+        formFilled = false;
+        loadStatus();
+    }
+    else
+        toast(r.error || 'ব্যর্থ', true);
+}
+async function renderSync() { const r = await api('/api/render-sync', 'POST'); toast(r.sync_msg || (r.ok ? 'সেভ হয়েছে' : 'ব্যর্থ'), !r.ok); loadStatus(); }
+async function restartSrv() {
+    if (!confirm('সার্ভার রিস্টার্ট হবে (কয়েক সেকেন্ড বন্ধ থাকবে)। এগোবেন?'))
+        return;
+    await api('/api/restart', 'POST');
+    toast('রিস্টার্ট হচ্ছে… ১০–২০ সেকেন্ড পর রিফ্রেশ করুন');
+}
+async function makeBackup() {
+    const b = $('bkMake');
+    b.disabled = true;
+    b.textContent = 'তৈরি হচ্ছে…';
+    const r = await api('/api/backup/create', 'POST', { passphrase: $('bkPass').value, send: $('bkSend').checked });
+    b.disabled = false;
+    b.textContent = 'ব্যাকআপ কোড বানান';
+    if (!r.ok)
+        return toast(r.error || 'ব্যর্থ', true);
+    $('bkOut').classList.remove('hide');
+    $('bkCode').value = r.code;
+    $('bkMsg').textContent = '✓ ব্যাকআপ কোড তৈরি হয়েছে' + (r.sent ? ' এবং টেলিগ্রাম গ্রুপেও সংরক্ষিত' : '') + (r.send_error ? ' — ' + r.send_error : '') + '।';
+}
+function downloadBk() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('bkCode').value + '\n'], { type: 'text/plain' })); a.download = 'aystorage-backup.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000); }
+async function restoreBk() {
+    if (!$('rsCode').value.trim() || !$('rsPass').value)
+        return toast('কোড ও পাসফ্রেজ দিন', true);
+    if (!confirm('বর্তমান সেটিংস ব্যাকআপের অবস্থায় বদলে যাবে। এগোবেন?'))
+        return;
+    const b = $('rsBtn');
+    b.disabled = true;
+    b.textContent = 'রিস্টোর হচ্ছে…';
+    const r = await api('/api/backup/restore', 'POST', { code: $('rsCode').value, passphrase: $('rsPass').value });
+    b.disabled = false;
+    b.textContent = 'রিস্টোর করুন';
+    if (!r.ok)
+        return toast(r.error || 'ব্যর্থ', true);
+    $('rsCode').value = $('rsPass').value = '';
+    toast(`রিস্টোর সম্পন্ন — ${r.bots} বট · ${r.groups} গ্রুপ`);
+    formFilled = false;
+    $('list').innerHTML = '';
+    statsAt = 0;
+    await loadStatus();
+    runDiag();
+}
+function renderLogs(logs) {
+    $('logbox').innerHTML = logs.map(l => `<div class="${esc(l.l)}"><time>${new Date(l.t * 1000).toLocaleTimeString('bn-BD')}</time> ${esc(l.m)}</div>`).join('') || '<div class="hint">কোনো লগ নেই</div>';
+    $('logbox').scrollTop = 1e9;
+}
+async function loadLogs() {
+    const d = await api('/api/logs');
+    if (d.ok)
+        renderLogs(d.logs || []);
+}
+async function clearLogs() {
+    const d = await api('/api/logs', 'DELETE');
+    if (d.ok) {
+        renderLogs(d.logs || []);
+        toast('লগ মুছে ফেলা হয়েছে');
+    }
+    else
+        toast(d.error || 'ব্যর্থ', true);
+}
+const h0 = (location.hash || '').slice(1);
+if (TITLES[h0])
+    go(h0);
+</script>
+<div id="keyx"><input id="kKey" placeholder="নিজের Key (ঐচ্ছিক)"><input id="kDays" type="number" placeholder="কত দিন (০ = সবসময়)"><input id="kMax" type="number" placeholder="সর্বোচ্চ MB"></div>
+<select id="dom" hidden></select>
+<style>#dom{position:fixed;right:12px;bottom:12px;z-index:50;max-width:70vw}#keyx{display:none;gap:8px;flex-wrap:wrap;margin:8px 0}textarea{width:100%}</style>
+<script>
+"use strict";
+function local(u) { const x = new URL(u, location.href); return x.pathname + x.search; }
+(() => {
+    const dom = document.getElementById('dom');
+    const raw = window.fetch;
+    window.fetch = (u, o) => { if (String(u).endsWith('/api/keys') && o && o.method === 'POST') {
+        const b = JSON.parse(o.body || '{}');
+        b.key = kKey.value;
+        b.days = +kDays.value;
+        b.max_mb = +kMax.value;
+        o = { ...o, body: JSON.stringify(b) };
+    } return raw(u, o); };
+    const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('নতুন Key'));
+    if (btn) {
+        btn.parentNode.insertBefore(keyx, btn);
+        keyx.style.display = 'flex';
+    }
+    raw('/api/status').then(r => r.json()).then(s => { const l = (s.public_url || '').split('\n').filter(Boolean); if (l.length < 2)
+        return; l.forEach(v => dom.add(new Option(v, v))); dom.hidden = false; });
+    document.addEventListener('copy', e => { if (dom.hidden)
+        return; const el = document.activeElement; const t = el && el.value !== undefined ? el.value : String(getSelection()); if (!t.includes('/f/'))
+        return; e.clipboardData.setData('text/plain', t.replace(/https?:\/\/[^\s]+?(?=\/f\/)/g, dom.value)); e.preventDefault(); }, true);
+    if (navigator.clipboard) {
+        const w = navigator.clipboard.writeText.bind(navigator.clipboard);
+        navigator.clipboard.writeText = t => w(dom.hidden ? t : t.replace(/https?:\/\/[^\s]+?(?=\/f\/)/g, dom.value));
+    }
+})();
+</script>
+</body>
+</html>
